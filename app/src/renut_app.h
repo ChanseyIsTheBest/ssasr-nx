@@ -1,4 +1,5 @@
 #pragma once
+#include "renut_engine/title_update.h"  // ssasr-nx: the update folder
 #include "profiler/banjo_pc_profiler.h"
 #include "banjo_pgo.h"
 #include <rex/filesystem.h>
@@ -303,6 +304,9 @@ public:
                 paths.game_data_root = extracted;
             }
         }
+        // ssasr-nx (2026-11-25): the title update's data folder ("update" next to the NRO / exe or the game folder, found
+        // by Resource/patch1.xpac), mounted as update:, where the game opens Update:\Resource\patch1.xpac.
+        banjo::title_update::ConfigurePaths(paths);
         renut::dlc::SetUserDataRoot(paths.user_data_root);  // the folder the DLC installer checks for installed ones
     }
 

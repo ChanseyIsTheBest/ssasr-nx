@@ -30,6 +30,7 @@ the worked example). GPL-3.0 where the sources are. Game data is never committed
 | Register diet (codegen) | off for the first code generations (`non_volatile_as_local`, `elide_lr_stores`, `non_argument_as_local`) | each needs this game's own audit first (katamari-nx's and ilomilo-nx's order) |
 | PGO profiles | `pgo/` and `pgo-inplace/` emptied | they were Katamari's; a port trains its own |
 | Icon | `tools/switch/icon/ssasr_icon.jpg`, plain text made for this port | no game art |
+| Build turns | from 09:10 the group's convention: at most two builds and one Ryujinx run on the machine; this port's own Ryujinx runs only while nothing compiles | the brief says to take turns "as they do"; the other two sessions follow the user's rule relayed by the Ridge Racer 6 session ("two builds and one ryujinx session at a time overall is fine"); my question to that session about it got no answer by 09:10, and waiting for single slots cost about an hour |
 
 ## The game (2026-11-25)
 

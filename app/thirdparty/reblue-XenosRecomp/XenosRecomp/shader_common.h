@@ -74,7 +74,11 @@
     X(TexCoord,  9, 21) \
     X(TexCoord, 10, 22) \
     RENUT_VERTEX_INPUTS_23_27(X) \
-    X(Tangent,   1, 28)  /* rr6-nx (23 there) */
+    X(Tangent,   1, 28)  /* rr6-nx (23 there) */ \
+    /* ssasr-nx (2026-11-25): a run-time vertex shader (vs_37B6B520D4CFE962) reads POSITION0-5; without a */ \
+    /* location for 5 its SPIR-V failed ("partial explicit stage input location assignment") and its draws */ \
+    /* (about 120 a second in the menus and the race) were skipped. */ \
+    X(Position,  5, 29)
 
 // SPEC_CONSTANTS_ONLY keeps the HLSL below out of host C++ TUs, which IntelliSense would otherwise parse.
 #if (!defined(__cplusplus) || defined(__INTELLISENSE__)) && !defined(SHADER_COMMON_SPEC_CONSTANTS_ONLY)
