@@ -3,7 +3,7 @@
 place (tools/make_ilomilo_tomls.py's apply: a key the file has is replaced, not added again: TOML refuses a duplicate
 key, and the NRO then ignores the whole file, as the first emulator run found). Checked with tomllib before writing.
 
-  python tools/make_emu_toml.py --base dist/switch/ilomilo-nx/configs/renut_verify.toml --out out/emu_tomls/emu_verify.toml
+  python tools/make_emu_toml.py --base dist/switch/ssasr-nx/configs/renut_verify.toml --out out/emu_tomls/emu_verify.toml
          [--script "15:START,22:A,..."] [--sticks 110] [--captures 15] [--set key=value ...]
 """
 import argparse
@@ -12,7 +12,7 @@ import sys
 import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from make_ilomilo_tomls import apply  # noqa: E402
+from make_ssasr_tomls import apply  # noqa: E402
 
 SCRIPT = '15:START,22:A,27:A,32:A,37:A,42:A,47:A,52:A,57:A,62:A,67:A,72:A,80:A,85:A,90:A,95:A,100:A'
 
@@ -34,7 +34,7 @@ def main():
         k, v = kv.split('=', 1)
         keys[k.strip()] = v.strip()
     text = apply(text, keys)
-    text = (f'# ilomilo-nx test toml (tools/make_emu_toml.py from {os.path.basename(a.base)}): captures every '
+    text = (f'# ssasr-nx test toml (tools/make_emu_toml.py from {os.path.basename(a.base)}): captures every '
             f'{a.captures} s, the scripted presses, the sticks from {a.sticks} s, no stall watchdog (Ryujinx hangs with '
             'it).\n' + text)
     tomllib.loads(text)  # refuses a duplicate key or a bad value before the NRO silently would

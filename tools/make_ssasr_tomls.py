@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""ilomilo-nx (2026-11-25, from katamari-nx's tools/make_katamari_tomls.py): writes the package's tomls from the base's
-shipped renut.toml (tools/base_shipped_renut.toml: dist/switch/katamari-nx/renut.toml at the base's 680dee40, itself banjo-nx's set), with ilomilo's
-settings:
+"""ssasr-nx (2026-11-25, from ilomilo-nx's tools/make_ilomilo_tomls.py, itself katamari-nx's make_katamari_tomls.py):
+writes the package's tomls from the base's shipped renut.toml (tools/base_shipped_renut.toml: dist/switch/katamari-nx/
+renut.toml at the base's 680dee40, itself banjo-nx's set), with Sonic & SEGA All-Stars Racing's settings:
 
   renut.toml       the shipped settings: Renut on deko3d, the picture as the Xbox 360 draws it (720 lines in both modes,
                    no dynamic resolution, post-processing at the game's precision), MSAA at the base's 1 sample (the
@@ -12,22 +12,22 @@ settings:
                    Switch) as the do-nothing control;
   configs/*.toml   the picture-changing options and the test sets, each a few keys away from renut.toml.
 
-The NRO reads one toml: ilomilo.toml next to it (the built-in config's build, the default; renut.toml with
-KATAMARI_BUILTIN_CONFIG off). Copy one of these over ilomilo.toml (tools/package_switch.ps1 names the package's copy).
+The NRO reads one toml: ssasr.toml next to it (the built-in config's build, the default; renut.toml with
+KATAMARI_BUILTIN_CONFIG off). Copy one of these over ssasr.toml (tools/package_switch.ps1 names the package's copy).
 
-  python tools/make_ilomilo_tomls.py [--base tools/base_shipped_renut.toml] [--out dist/switch/ilomilo-nx]
+  python tools/make_ssasr_tomls.py [--base tools/base_shipped_renut.toml] [--out dist/switch/ssasr-nx]
 """
 import argparse
 import os
 import re
 
-HEADER = """# ilomilo-nx (ilomilo on the Switch, Renut's renderer on deko3d): {what}
-# Made by tools/make_ilomilo_tomls.py from the ultimate base's shipped renut.toml. Copy over ilomilo.toml next to the
+HEADER = """# ssasr-nx (Sonic & SEGA All-Stars Racing on the Switch, Renut's renderer on deko3d): {what}
+# Made by tools/make_ssasr_tomls.py from the ultimate base's shipped renut.toml. Copy over ssasr.toml next to the
 # NRO, the only toml it reads. Credits: reNut's renderer (masterspike52, reuse permitted), the ultimate base and the ports
 # whose fixes it carries, renut-nx, sa2-nx, NetherSX2_nx, battd_nx, bejeweled3-nx and the zuma ports.
 """
 
-# Keys set for ilomilo (the rest as the base ships them).
+# Keys set for this game (the rest as the base ships them).
 SHIPPED = {
     'banjo_renderer': '"renut"',
     'renut_gpu_backend': '"deko3d"',
@@ -36,8 +36,8 @@ SHIPPED = {
     'banjo_renut_render_height_docked': '720',
     'banjo_renut_display_height_docked': '720',
     'banjo_renut_dynamic_resolution': 'false',
-    # The base's one sample (port 118). ilomilo asks for 4x MSAA (three predicated tiles of 1280x256):
-    # configs/renut_msaa4.toml has the game's own count, the user's decision.
+    # The base's one sample (port 118); the game's own count (it draws in predicated tiles) is the user's decision:
+    # configs/renut_msaa2.toml / renut_msaa4.toml.
     'msaa_level': '1',
     'renut_shadow_resolution': '"1x"',
     'renut_ambient_occlusion': '"Half"',
@@ -46,29 +46,26 @@ SHIPPED = {
     'target_refreshRate': '-1',
     'masseffect_renderer_native': 'false',
     'gpu_plugin': '""',
-    # No forwarder for ilomilo yet (three cores); a forwarder the user makes sets its own program id here.
+    # No forwarder for this game yet (three cores); a forwarder the user makes sets its own program id here.
     'banjo_forwarder_program_id': '""',
     'banjo_system_core_uam': 'false',
     'banjo_xma_frame_cache': 'false',
-    'banjo_shader_misses': '"sdmc:/switch/ilomilo-nx/shader_misses"',
-    # The XBLA licence: the full game (XamContentGetLicenseMask answers "bought"; the SDK's default 0 is the trial).
-    'license_mask': '1',
-    # SMAA after ilomilo's final composite (the depth-of-field pass, docs/ilomilo-notes.md).
-    'banjo_renut_smaa_after_ps': '"0B4973CE2EEC601A"',
-    # The four keys decided from this port's log (gameplay windows; docs/ilomilo-notes.md).
-    'ultimate_renut_replay_inherit_same': 'false',
-    'sasrt_gpu_skip_inert_draws': 'false',
-    'banjo_renut_tags_check': '256',
-    'banjo_renut_stream_redeem': 'false',
+    'banjo_shader_misses': '"sdmc:/switch/ssasr-nx/shader_misses"',
+    # SMAA's composite and the four log-decided keys: set by LOGGED below once this port's gameplay logs decide them
+    # (docs/ssasr-notes.md).
 }
+# ssasr-nx: the keys this port's own gameplay logs decide (docs/ssasr-notes.md); empty until they are measured.
+LOGGED = {
+}
+SHIPPED.update(LOGGED)
 # Katamari's own keys in the base's file (its hand natives and its DLC switch), not in this port.
 DROP = re.compile(r'^\s*(katamari_\w+|banjo_cpu_native_sub_\w+)\s*=.*$\n?', re.M)
 PLAY = {'log_level': '"off"', 'log_file_writer': 'false', 'switch_profile_stacks': 'false',
         'banjo_cpu_profiler': 'false', 'banjo_show_profiler': 'false', 'banjo_show_fps': 'false',
         'banjo_stall_watch_seconds': '0', 'renut_gpu_profile': '0.0', 'banjo_renut_diag_resolve_trace': 'false',
         'banjo_renut_diag_gpu_shaders': 'false', 'banjo_renut_diag_terrain': 'false', 'switch_perf_count_calls': 'false'}
-# The targets that can act on ilomilo's draws (direct calls, no command-buffer recordings: the census of
-# docs/ilomilo-notes.md): the fast draw (25), pipelines by content (28), whole-buffer copies (22), the setters' touch
+# The targets that can act on this game's draws (direct calls, no command-buffer recordings: it links no
+# Begin/Run/EndCommandBuffer): the fast draw (25), pipelines by content (28), whole-buffer copies (22), the setters' touch
 # compare (26), merged draws (33), mesh objects (42); 1 (a Vulkan-only key) is the do-nothing control on the Switch.
 AB = {'banjo_renut_ab_targets': '"25,28,22,26,33,42,1"', 'banjo_renut_ab_s': '30',
       'banjo_renut_dynamic_resolution': 'false'}
@@ -121,13 +118,13 @@ def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ap = argparse.ArgumentParser()
     ap.add_argument('--base', default=os.path.join(root, 'tools', 'base_shipped_renut.toml'))
-    ap.add_argument('--out', default=os.path.join(root, 'dist', 'switch', 'ilomilo-nx'))
+    ap.add_argument('--out', default=os.path.join(root, 'dist', 'switch', 'ssasr-nx'))
     a = ap.parse_args()
     text = open(a.base, encoding='utf-8').read()
     # The base file's own header (the lines before its first key or blank-line block) is replaced by ours.
     text = re.sub(r'\A(#[^\n]*\n)+', '', text)
-    text = DROP.sub('', text).replace('sdmc:/switch/katamari-nx/', 'sdmc:/switch/ilomilo-nx/')
-    text = text.replace('katamari.toml', 'ilomilo.toml')
+    text = DROP.sub('', text).replace('sdmc:/switch/katamari-nx/', 'sdmc:/switch/ssasr-nx/')
+    text = text.replace('katamari.toml', 'ssasr.toml')
     shipped = apply(text, SHIPPED)
     os.makedirs(os.path.join(a.out, 'configs'), exist_ok=True)
     outs = {
