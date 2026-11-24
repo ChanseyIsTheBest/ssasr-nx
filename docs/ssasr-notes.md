@@ -1,0 +1,169 @@
+# Sonic & SEGA All-Stars Racing port: notes
+
+This file records the port: what each step found, with its evidence. The project is a copy of the ultimate base's
+files (renut_nx_ultimate_base 5e318b38, ports 1-283, `D:\renut-ultimate\base`, read-only; no history), which builds
+Beautiful Katamari as checked in. Comments that say "katamari-nx", "ilomilo-nx", "banjo-nx", "sasrt-nx" and so on record
+findings from those ports.
+
+The user's request (2026-11-25, 06:21 AEST): port Sonic & SEGA All-Stars Racing (Xbox 360, title 53450815) to the PC and
+the Switch with ReXGlue from the ultimate base, the Switch the main goal; work uninterrupted until 06:25 AEST on Thursday
+26 November 2026; no console work until the user says so (PC and Ryujinx only).
+
+Credits: Renut's renderer (masterspike52's reNut; its author permits reuse in the user's ports), the ultimate base and
+the ports whose fixes it carries (its README, THIRD_PARTY_NOTICES.md and docs/ultimate-fixes.md name them), renut-nx,
+sa2-nx, NetherSX2_nx, battd_nx and the bejeweled3-nx / zuma ports; the sister port sasrt-nx (Sonic & All-Stars Racing
+Transformed, the same developer's later game) and ilomilo-nx (the same base, the same day: its tools and notes were
+the worked example). GPL-3.0 where the sources are. Game data is never committed or distributed.
+
+## Decisions (made without asking, as the request said)
+
+| What | Decision | Why |
+|---|---|---|
+| Game files | the disc extracted with `tools/extract_iso.py` into `D:\sonic & sega all star racing\game` (17,271 files, 3.9 GB) | the request |
+| Title update | `update\default.xexp` (Title Update #2) copied beside `default.xex` in the game folder; `Resource\patch1.xpac` in `update\Resource` | the SDK applies a sibling `<xex>p` when it loads the executable (sdk/src/system/user_module.cpp), for the code generator as for the game, so the generated code is the update's ("XEX patch applied successfully: base version: 0.0.0.1, new version: 0.0.2.1") |
+| DLC | the three packages extracted into `D:\sonic & sega all star racing\dlc\{metal_sonic,preorder,unlock}`; the packages themselves are what the base reads in place from `dlc\` (port 265) | the request |
+| Port folder | `D:\sonic & sega all star racing\ssasr-nx`, git, local commits only (the user's GitHub noreply address) | the request |
+| Build path | the junction `D:\ssasr-nx` (to the port folder): every build is started from it | the folder's name has an "&", which cmd and .bat files read as a command separator; CMake keeps the path it was configured with, so the whole build tree sees no "&" |
+| `app/assets` | a junction to the game folder | no second copy on a shared D: drive |
+| Internal project name | `renut` (as the base) | the base's CMake, passes and renderer glue name `renut_*` files and targets; the NRO, its title and the SD folder are ssasr-nx |
+| SDK host binaries | the base's `sdk/out/win-amd64` (rexglue.exe and the SDK libraries, built from the same sources at 5e318b38), the DXC binaries, `out/glslang` and `out/deko3d_tools` copied from the base's working tree | git leaves them out of a fresh copy (ilomilo-nx's finding) |
+| Register diet (codegen) | off for the first code generations (`non_volatile_as_local`, `elide_lr_stores`, `non_argument_as_local`) | each needs this game's own audit first (katamari-nx's and ilomilo-nx's order) |
+| PGO profiles | `pgo/` and `pgo-inplace/` emptied | they were Katamari's; a port trains its own |
+| Icon | `tools/switch/icon/ssasr_icon.jpg`, plain text made for this port | no game art |
+
+## The game (2026-11-25)
+
+- Disc: XGD2, 17,271 files. `default.xex` (7,585,792 bytes): original PE name `SSR_Xbox360_f.exe`, title **53450815**,
+  media 1BD509B8, version 0.0.0.1, base `0x82000000`, entry `0x82170818`, image `0x1570000` (22.5 MB); AES + basic
+  compression. Imports `xam.xex` (148) and `xboxkrnl.exe` (304) at 2.0.9328.0 (minimum 2.0.8955.0).
+- XDK **2.0.9328** (D3D9, D3DX9, XGRAPHC, XAPILIB QFE 9, XAUDIO2 / XAPOBA QFE 4, XBOXKRNL, XNET, LIBCPMT, XMCORE,
+  XONLINE, XHV2, XMP, XAVATAR, XFFB, X3DAUD, XPARTY): the same XDK build as Mushihimesama Futari, Ketsui and Skate 3
+  (renut-nx's docs/xdk-versions.md); between N&B's title update (7978) and ilomilo / Bangai-O (20209). No Renut port is
+  at 9328.
+- **Title Update #2** (`TU_19KA20L_0000004000000.00000000000G1`, LIVE, content type 0x000B0000, 807 blocks):
+  `default.xexp` (497,664 bytes) and `Resource\patch1.xpac` (2,801,664 bytes). Version 0.0.0.1 -> **0.0.2.1**; the
+  patched image is the same size as the base's ("0 function table entries written again"). Code
+  `0x82120000-0x8265C2F4` (generated REX_CODE_BASE / SIZE).
+- **DLC** (LIVE, content type 0x00000002): "S&SASR DLC METAL SONIC PACK" (38,670 blocks: `dlc0.xpac` 158 MB and
+  `Private\dlc0.edat` = "dlc0"), "S&SASR Pre-Order Pack" (`Private\preorder.edat` = "test") and "S&SASR Unlock Pack"
+  (`Private\dlcunlock.edat` = "test"): the two small ones carry only a 4-byte flag file, so they unlock content on the
+  disc.
+- Data: `Resource\packfile.xpac` (2.1 GB), `Resource\Audio` (855 MB, 16,019 `.str`), `Resource\Movie` (three USM),
+  `Resource\SumoToolResources` (1,050 `.stz`), `Resource\Select`, `.zig` / `.zif` files, `Scripts\*.sbn`,
+  `ShaderCache\`, `Resource\Ghosts`, `projected.hlsl` / `shadow.hlsl`.
+
+## Code generation (2026-11-25)
+
+- `tools/codegen.ps1` (the base's `rexglue.exe`): about 32 s, 187 files.
+- **First run**: one "target not in any function": `0x82356608` (`addi r3,r3,8; b 0x82355310`, a this-adjusting
+  thunk jumped to from the next thunk at 0x82356614), declared in `app/config/renut_funcs.toml`. Second run: clean.
+- **Pointer sweep** (`tools/pointer_fixpoint.py`): pass 1, 10,295 gaps, 106 candidates, **89 accepted** (vtable and
+  callback-table entries; four "built at" callbacks, none 0x14 after its build: no jump-table bases), 17 rejected;
+  pass 2 fixpoint.
+- **Gap sweep** (`tools/gap_sweep.py`): 10,270 gaps, 426 candidates, **142 accepted**; fixpoint after one pass.
+- **Jump tables** (`tools/switch_check.py --code 82120000:8265C2F4 --gen app/generated`): 781 `bctr` (574 indirect,
+  118 absolute, 50 byte, 39 half), 207 switches generated; truncated 0, wrong targets 0, missed 0. Two "no bound in the
+  code" (their index registers are bounded on the way in: `sub_822583F0`'s r29 is a 4-bit field, 16 cases;
+  `sub_821BB810`'s r9 is `cmplwi r9,14` on its path, 17 cases generated); two with extra cases never taken; three odd
+  shapes generated as indirect calls (right).
+- **Built pointers** (`tools/built_ptr_scan.py`, port 191): one, `0x82288D28`, a sort comparator built at 0x822A1FD0
+  and passed as the compare callback of the sort `sub_82131E38` (base, count, size 4, compare): declared in
+  `app/overrides.toml`. Then 0 candidates.
+- **setjmp / longjmp** by shape: setjmp `0x823C0C30` (the hook word at `0x834BA5CC` first, `bnectr`, then `mflr`,
+  `mfcr`, `stfd f14,0(r3)`: the only one), longjmp `0x823C0910` (`mr r6,r4`, the check of +312, `mr r7,r3`, `lfd
+  f14,0(r7)`: the only one). The same shapes as Bangai-O's and ilomilo's.
+- 20,714 functions registered (12,205 in `.pdata`).
+
+## Renut's Direct3D hooks at this game's addresses (2026-11-25)
+
+The base's hooks are at Beautiful Katamari's addresses (XDK 2.0.5632). No Renut port is at 9328, so the hooks were placed
+by three references paired with this game, each on its own (`tools/d3d_propagate.py`: the render / sampler state
+tables by their default columns, unique shapes, aligned calls):
+
+| Reference | Pairs | State tables here |
+|---|---|---|
+| Katamari (the base's image, 5632) | 1,380 | sampler 0x82660998 |
+| N&B title update 3 (banjo-nx-ult, 7978) | 4,992 | sampler 0x82660998 |
+| ilomilo (ilomilo-nx, 20209; its hooks moved from the base) | 2,014 | render **0x826604D8**, sampler **0x82660998** |
+
+`tools/renut_hook_remap_ssasr.py` gives each hook line up to four routes: A (Katamari's address), B (the line's N&B
+note), C (banjo-nx-ult's hook of the same name), D (ilomilo-nx's hook for the same Katamari address). **279 placed where
+the routes agree, 26 on one route** (most of them route D: the device functions the propagation reaches only through
+ilomilo, whose Direct3D is closest), **3 by hand** (MANUAL in the tool): D3DVertexBuffer_Unlock `821376D0` (Katamari's
+instruction for instruction), SetVertexShaderConstantB / SetPixelShaderConstantB `82175E38` / `82175E98` (device words
+2528 / 2532, as Katamari's). Every one-route device hook was also found by hand first (`tools/fn_info.py`, `tools/ppc_dis.py`):
+
+- **Swap** `sub_821230E8`: the only caller of the VdSwap import (`bl 0x826564D4` at 0x8212338C). The game calls it
+  itself (`sub_8246CF88`: Swap(device [0x828E8008], the front buffer, a params block on the stack)); **D3DDevice_Present
+  is not linked** in this game.
+- **Direct3D_CreateDevice** `sub_8217FCC0`: allocates **0x5F00** bytes, 128-aligned (`li r4,128; li r3,24320`), the same
+  size as ilomilo's / Bangai-O's XDK 20209 device; its device init `sub_82188EA8` calls XenonGpu_Initialize
+  `82182288`, InitializePresentationParameters `821889A0`, InitializeApiState `82188738` and ResetAllState `82122FF0`;
+  the CDevice constructor part `sub_82188E38` loads the XDK build qword from `0x82660A90` (0x0002000024704000:
+  2.0.9328.0) into +10880 and the creation thread (GetCurrentThreadId `sub_82133058`) into +10888.
+- InitializePresentationParameters makes the auto surfaces with CreateTexture `8217EAA0` and CreateSurface `8217EBC0`
+  (twice), binds them (SetRenderTarget `82120090`, SetDepthStencilSurface `8213B340`), then calls **SetGammaRamp
+  `8217C570` and SetPWLGamma `8217C658`** with `li r4,0` (Flags) before the ramp.
+- **Clear** `8213A750` (calls ClearF `8213A4A0`), **Resolve** `82134E60` (962 instructions; the public signature: the game
+  calls it with flags, rect, dest, point, level, slice, colour in r4-r10, ClearZ in f1 and stencil / params on the
+  stack; no wrapper as ilomilo's had).
+- **Predicated tiling**: the game's own wrapper module (0x8246CF88-0x8246D4xx) calls **BeginTiling `8213CF38`** (it
+  clears through ClearF) and **EndTiling `82123F70`** (it resolves through Resolve twice), with Katamari's registers
+  (Flags r4, Count r5, rects r6, colour r7, ClearZ f1, stencil r9); the base's raw hooks are bound there.
+- Locks: UnlockResource `82140120` (VB_Unlock `821376D0` and the texture-level unlock `821210C0` tail into it), LockResource
+  `82122640`, LockSurface `82122568` (GetSubresourceLayout `8213A948`, then LockResource), Lock2DSurface `82120DA8`,
+  LineTexture_LockRect `8213FCC0` (`li r4,0; li r5,0`, then Lock2DSurface with the arguments shifted by two),
+  VertexBuffer_Lock `8213F3A0`.
+
+**Not linked in this game** (no function of their shape, and no caller where Katamari's sat): D3DDevice_Present,
+GetDeviceCaps (no `li r5,304` copy in Direct3D's code), AddRef, Acquire / ReleaseThreadOwnership,
+DrawIndexedTessellatedVertices, IndexBuffer_Lock, CreateIndexBuffer, ConstantBuffer_Unlock, Surface_UnlockRect (the
+`lwz r3,24(r3)` first form is absent: 821210C0 is the texture's own unlock), Surface_LockRect, Lock3DSurface,
+Volume_LockBox, GetSurfaceLevel / GetCubeMapSurface / GetVolumeLevel, SetTexture's inline copy; BeginRingManual's shape
+(`lwz r3,48(r3); blr`) is at `0x8216D708` with no caller. They stay compiled and unregistered.
+
+`out/renut_map/hook_remap_report.txt` has every line with its routes.
+
+## The device layout (2026-11-25)
+
+`tools/device_offset_votes.py` over the 305 paired hooks (`out/renut_map/device_votes_kat_ssasr.txt`):
+
+| Katamari | This game | Evidence |
+|---|---|---|
+| 0 .. 10943 | the same | the public part, fences and flags |
+| 10944 .. 11811 | +12 | 10996 -> 11008, 11000 -> 11012 (as ilomilo) |
+| 11812 (vertex declaration) | +180 | 11812 -> 11992 (as ilomilo) |
+| 11813 .. 13183 | +184 | the private render state, index buffer, targets, streams, textures, viewport, scissor, shaders, predication, tiling (as ilomilo) |
+| 13184 .. 13351 | +192 | clear colour / Z / stencil 13184 -> 13376, InKickOff 13216 -> 13408 |
+| 13352, 13360 | +216, +220 | KickOff / KickOffSegment (5 and 3 votes) |
+| 13428 .. 13447 | +224 | VerticesRingEnd 13652 |
+| 13480 .. 21511 | **+232** | KickOffSegment's command buffer 13492 -> 13724 (and 13512 / 13516 -> 13744 / 13748, 14904 -> 15136, by hand), 13500 -> 13732 (6 votes), present interval 13572 -> 13804, the auto surfaces 14800-14808 -> 15032-15040, the gamma ramp 14980 -> 15212, SwapCount 16536 -> 16768, 16684 -> 16916, 21508 -> 21740 |
+| 21512 .. 21564 | +236 | display mode 21516 -> 21752, 21524 -> 21760 |
+| 21590 .. 21639 | +240 | 21592 / 21596 -> 21832 / 21836 (Swap) |
+| 21640 .. 22259 | +1920 | 21640 -> 23560, 22244 / 22248 -> 24164 / 24168 |
+| 22260 .. 22271 | +1928 | BehaviorFlags 22264 -> 24192 |
+| device size 0x5700 | 0x5F00 | Direct3D_CreateDevice `li r3,24320` |
+
+So this game's device is ilomilo's (XDK 20209) up to the ring words, then 4 bytes shorter (no +236 step at the command
+buffer) and 8 bytes shorter from the swap bookkeeping on, in a device of the same size. `tools/renut_device_offsets_ssasr.py`
+rewrote 168 renderer lines (0 literals outside a zone); kStateTagChunks' range is ilomilo's (0x2EAC + 0x104, by hand),
+the delta chain's private unread end 11904 and its 40 read chunks as ilomilo's.
+
+**Guest data** (`tools/d3d_data_addrs.py`: aligned address constants of the paired functions, by Katamari's and by
+ilomilo's pairs):
+
+| What | Katamari | This game | Evidence |
+|---|---|---|---|
+| XDK build qword | 0x82AD93F8 | 0x82660A90 | the CDevice constructor's `ld r11,2704(0x82660000)`; 2.0.9328.0 |
+| VdGlobalDevice import slot | 0x82000750 | 0x820005FC | 15 / 15 votes (ilomilo's pairs) |
+| full viewport | 0x820FAEB4 | 0x82000D94 | 3 / 3, the same 24 bytes |
+| XPhysicalAlloc no-large-pages flag | 0x8315DFE0 | 0x826A6B9C | both references |
+| format table | 0x820FA9D0 | 0x82002EC8 | 10 / 10, the same 128 bytes |
+| HiZ owner | 0x8315E830 | 0x826A6BC8 | 3 / 3 |
+| render / sampler state tables | 0x82AD8E48 / 0x82AD9308 | 0x826604D8 / 0x82660998 | the default columns |
+| export switches (NaN vertex, 512 pixels) | none | 0x826A6BC0 / 0x826A6BC4 | ilomilo's pairs, 1 / 1 each |
+| D3DCAPS9 | 0x820FC1F8 | none | GetDeviceCaps is not linked; no equal 304 bytes in the image |
+
+The renderer's direct guest calls: GetCurrentThreadId `sub_82133058` (Katamari `sub_824C1C10`, the same three
+instructions), XMemFree `sub_82611B28` (the game's own allocator behind XMemFree: CreateVertexBuffer frees with
+`lis r4,0x24800000; bl` to it).
