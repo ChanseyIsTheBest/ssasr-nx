@@ -782,6 +782,27 @@ void D3D_Lock3DSurface_hook(u32 texture, u32 level, mapped_u32 locked_box, mappe
   }
 }
 
+// ssasr-nx (2026-11-25, ilomilo-nx's wrappers of 2026-11-24): XDK 2.0.9328 keeps the first release's unused second
+// argument in three of the locks too (tools/arg_regs_compare.py: Katamari's LockResource reads r3 r5-r10, this game's
+// sub_82122640 r3-r10; LockSurface sub_82122568 the same; Lock2DSurface sub_82120DA8 r3 r7-r9 against Katamari's r3
+// r6-r8). This game's callers: VertexBuffer_Lock sub_8213F3A0 calls LockResource with (vb, 0, type 10, 0, base, 0,
+// base, size, and the flags / cache flags on the stack); LineTexture_LockRect sub_8213FCC0 calls Lock2DSurface with
+// (texture, 0, 0, then its own arguments); Lock2DSurface passes r4 on to LockSurface, which passes it on to
+// LockResource, unread on the way.
+u32 LockResource_unused_hook(u32 resource, u32 /*unused*/, u32 type, u32 mip_lock, u32 base_address,
+                             u32 mip_address, u32 address, u32 size, u32 flags, u32 cache_flags) {
+  return LockResource_hook(resource, type, mip_lock, base_address, mip_address, address, size, flags, cache_flags);
+}
+void D3D_LockSurface_unused_hook(u32 texture, u32 /*unused*/, u32 slice, u32 level, u32 flags,
+                                 mapped_u32 address, mapped_u32 row_pitch, mapped_u32 slice_bytes,
+                                 mapped_u32 tail_offset) {
+  D3D_LockSurface_hook(texture, slice, level, flags, address, row_pitch, slice_bytes, tail_offset);
+}
+void D3D_Lock2DSurface_unused_hook(u32 texture, u32 /*unused*/, u32 slice, u32 level, mapped_u32 locked_rect,
+                                   mapped_u32 rect, u32 flags) {
+  D3D_Lock2DSurface_hook(texture, slice, level, locked_rect, rect, flags);
+}
+
 // The lock entry points, which only pick the texture, slice and level.
 void D3DArrayTexture_LockRect_hook(u32 texture, u32 slice, u32 level, mapped_u32 locked_rect,
                                    mapped_u32 rect, u32 flags) {  // 0x8263E958
@@ -1722,11 +1743,11 @@ BANJO_RENUT_HOOK(sub_8217CD48, D3DResource_Destroy_hook);  // D3DResource_Destro
 BANJO_RENUT_HOOK(sub_82140120, D3D_UnlockResource_hook);  // D3D_UnlockResource  // katamari-nx: N&B sub_8263D360, D3D_UnlockResource: sig 0.61/0.26  // ssasr-nx: was sub_824DB448; one route D: ilomilo sub_82210C58 unique shape
 BANJO_RENUT_HOOK(sub_821376D0, D3DVertexBuffer_Unlock_hook);  // D3DVertexBuffer_Unlock  // katamari-nx: N&B sub_8263D638, signature 1.00 (next 0.72)  // ssasr-nx: was sub_824DB7B0; by hand: D3DVertexBuffer_Unlock: Katamari sub_824DB7B0 instruction for instruction (lwz r11,24(r3); li r5,0; rlwinm r4,r11,0,0,29; b <UnlockResource 82140120>)
 BANJO_RENUT_UNHOOKED_HOOK(sub_824D0700, D3DSurface_UnlockRect_hook);  // D3DSurface_UnlockRect  // katamari-nx: N&B sub_8263ED78, signature 1.00 (next 0.81)  // ssasr-nx: not placed (no route (N&B sub_8263ED78 unpaired))
-BANJO_RENUT_HOOK(sub_82122640, LockResource_hook);  // D3D_LockResource  // katamari-nx: N&B sub_8263D060, D3D_LockResource: VdGlobalDevice record 0x82000750 twice (N&B 0x820007F8); sig 0.65/0.30  // ssasr-nx: was sub_824DB210; one route D: ilomilo sub_82211BC8 unique shape
+BANJO_RENUT_HOOK(sub_82122640, LockResource_unused_hook);  // D3D_LockResource  // katamari-nx: N&B sub_8263D060, D3D_LockResource: VdGlobalDevice record 0x82000750 twice (N&B 0x820007F8); sig 0.65/0.30  // ssasr-nx: was sub_824DB210; one route D: ilomilo sub_82211BC8 unique shape
 BANJO_RENUT_HOOK(sub_8213F3A0, D3DVertexBuffer_Lock_hook);  // D3DVertexBuffer_Lock  // katamari-nx: N&B sub_8263D5E8, signature 0.94 (next 0.60)  // ssasr-nx: was sub_824DB760; one route D: ilomilo sub_82211F90 unique shape
 BANJO_RENUT_UNHOOKED_HOOK(sub_824DB870, D3DIndexBuffer_Lock_hook);  // D3DIndexBuffer_Lock  // katamari-nx: N&B sub_8263D6F8, signature 0.89 (next 0.64)  // ssasr-nx: not placed (no route (N&B sub_8263D6F8 unpaired))
-BANJO_RENUT_HOOK(sub_82122568, D3D_LockSurface_hook);  // D3D_LockSurface  // katamari-nx: N&B sub_8263E420, signature 0.92 (next 0.32)  // ssasr-nx: was sub_824D1918; one route D: ilomilo sub_8220FCB8 unique shape
-BANJO_RENUT_HOOK(sub_82120DA8, D3D_Lock2DSurface_hook);  // D3D_Lock2DSurface  // katamari-nx: N&B sub_8263E4E0, signature 0.89 (next 0.73)  // ssasr-nx: was sub_824D19E0; one route D: ilomilo sub_8220FD90 unique shape
+BANJO_RENUT_HOOK(sub_82122568, D3D_LockSurface_unused_hook);  // D3D_LockSurface  // katamari-nx: N&B sub_8263E420, signature 0.92 (next 0.32)  // ssasr-nx: was sub_824D1918; one route D: ilomilo sub_8220FCB8 unique shape
+BANJO_RENUT_HOOK(sub_82120DA8, D3D_Lock2DSurface_unused_hook);  // D3D_Lock2DSurface  // katamari-nx: N&B sub_8263E4E0, signature 0.89 (next 0.73)  // ssasr-nx: was sub_824D19E0; one route D: ilomilo sub_8220FD90 unique shape
 BANJO_RENUT_UNHOOKED_HOOK(sub_824D1A70, D3D_Lock3DSurface_hook);  // D3D_Lock3DSurface  // katamari-nx: N&B sub_8263E570, signature 0.91 (next 0.73)  // ssasr-nx: not placed (no route (N&B sub_8263E570 unpaired))
 BANJO_RENUT_UNHOOKED_HOOK(sub_8263E958, D3DArrayTexture_LockRect_hook);  // D3DArrayTexture_LockRect  // katamari-nx: not hooked (D3DArrayTexture_LockRect: a one-instruction thunk, not identifiable by signature)  // ssasr-nx: not placed (no route (no N&B note))
 BANJO_RENUT_HOOK(sub_8213FCC0, D3DLineTexture_LockRect_hook);  // D3DLineTexture_LockRect  // katamari-nx: N&B sub_8263EA50, signature 1.00 (next 0.67)  // ssasr-nx: was sub_824D2148; one route D: ilomilo sub_82210500 unique shape
