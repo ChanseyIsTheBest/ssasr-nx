@@ -227,3 +227,37 @@ caller's own ctx value, as on the console, wherever the caller set it).
   c0);` ...): some shaders are compiled at run time, so PC runs capture them (Renut's shader_capture) for the build.
 - **Occlusion queries**: the game issues D3D occlusion queries (D3DQuery_Issue sub_8217DB08, GetData sub_8217DD90);
   the base's answer (blur_renut_occlusion_queries, on) is wired to GetData.
+
+## First PC runs (2026-11-25)
+
+- **boot1** (07:57): Renut's device made at the game's CreateDevice, the render thread up, five run-time shaders
+  captured, then a guest access violation 0.2 s in: the game calls **D3DVertexShader_Bind** itself (`sub_82180A18`,
+  the first release's form: shader r3, Flags r4, declaration r5, stream strides r6, pixel shader r7; it reads the
+  declaration's highest stream at r5 + 28), which was not hooked, so it read a Renut declaration record (host-order
+  words: the count 0xF0CC00A3) and ran off the guest stack (a read of 0x70110000). Bound to the base's
+  `D3DVertexShader_Bind_flags_hook` (port 173's, rehatched-nx's). With it 11 more found bodies turned on (BlockOnFence,
+  AllocateInlineData, Begin/EndExport, the surface-desc thunks, GetGpuTextureDimensions, XGRegisterPixelShader,
+  GetRenderTarget, GetDepthStencilSurface, GetViewport: each reads N&B's argument registers, where Renut wrote them;
+  ilomilo-nx turns the same on) and the export switch words (0x826A6BC0 / C4).
+- **The translator**: 332 DXC errors in the first build: this game's shaders pass a vector through **POSITION1**
+  (286 pixel shaders read iPosition1, 22 vertex shaders write oPosition1; the table had Halo 3's POSITION2 only) and
+  24 pixel shaders take **getWeights** of a 3D texture (no `getWeights3D`). Both added (handoff 01); 6,742 of 6,742
+  shaders translate.
+- **boot2** (08:25, 120 s, no input): the CRIWARE logo, the attract movie (`Gameplay.usm` through the game's own CRI
+  decoder) drawn right, 60 fps; every self-check 0 differences. 100 % immediate draws (no recorded command buffers:
+  the game links no Begin/Run/EndCommandBuffer). About 118 draws a second skipped for three run-time vertex shaders
+  the cache did not have yet (captured: the game compiles some shaders at run time through D3DX).
+- **menu1** (08:30, presses): the front end's 3D backdrop drawn right, then at the first A in the menus "Call to
+  invalid or unregistered function at guest address 0x3EE66666". Under lldb (tools/lldb_trap.ps1, a breakpoint at
+  the dispatcher's trap; the host frames named from the PDB with llvm-symbolizer): `sub_82527DB8`, the native-call
+  dispatcher of the game's script VM ("smosbin", `sub_82449EC0`'s interpreter), looked up a native id beyond its
+  table (0x826A3ED0: rows by (id >> 8) & 0xFF, columns by id & 0xFF) and read a float as a code pointer. Cause: the
+  title update's `Update:\Resource\patch1.xpac` was never opened (the base looks for N&B's `db_index.txt` to accept an
+  update folder), so the update's code ran the disc's scripts. With `--update_data_root` the same run passed; the
+  folder is now found by its `Resource/patch1.xpac` (handoff 03).
+- **menu3** (08:43): the update mounted, past the menu, then "[FATAL] Dispatch thread: deferred completion threw
+  'Invalid UTF-8'" right after the DLC enumeration. lldb at `_CxxThrowException`: ContentManager::OpenContent hashing
+  the root name of an **overlapped XamContentCreate**: the SDK's deferred run held a `string_view` of the game's
+  buffer ("%s%i:" built on its stack), long gone when the dispatch thread ran it. Copied at the call now (handoff 02).
+- tools/indirect_calls.py tagged no call site in this tree (the generator's `ctx.lr` store and the r1 local's suffix):
+  fixed (handoff 04), takes effect at the next post_codegen.
