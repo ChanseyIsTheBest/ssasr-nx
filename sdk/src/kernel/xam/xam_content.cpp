@@ -141,7 +141,11 @@ u32 xeXamContentCreate(u32 user_index, mapped_string root_name, mapped_void cont
     *disposition_ptr = 0;
   }
 
-  auto run = [content_manager, xuid, root_name = root_name.value(), flags, content_data,
+  // ssasr-nx (2026-11-25): the root name copied now, not a view of guest memory. An overlapped create runs on the
+  // dispatch thread later, and the game's root name buffer may be gone by then: Sonic & SEGA All-Stars Racing
+  // builds "%s%i:" on its stack and returns, so the deferred OpenContent hashed garbage and threw "Invalid UTF-8"
+  // (a fatal stop of the dispatch thread). XAM copies it at the call.
+  auto run = [content_manager, xuid, root_name = std::string(root_name.value()), flags, content_data,
               disposition_ptr,
               license_mask_ptr](uint32_t& extended_error, uint32_t& length) -> X_RESULT {
     X_RESULT result = X_ERROR_INVALID_PARAMETER;

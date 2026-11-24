@@ -48,6 +48,15 @@ REFS = {
         'code': (0x820B0000, 0x824A6B44),
         'tables': ((0x824B4440, 101), (0x824B4900, 20)),
     },
+    # sasrt-nx (Sonic & All-Stars Racing Transformed, the same developer's later game, XDK 2.0.21119): for the game's
+    # own libraries (CRI Movie / MPV, the engine), not Direct3D; no state tables looked up.
+    'sasrt': {
+        'dir': 'D:/sonic transformed/sasrt-nx',
+        'image': 'out/default_image.bin',
+        'gen': 'app/generated/default',
+        'code': (0x823B0000, 0x83030000),
+        'tables': (),
+    },
     'nb': {
         'dir': 'D:/Banjo kazooie port/banjo-nx-ult',
         'code': (0x821B0000, 0x82D5C4C8),
@@ -130,8 +139,8 @@ def main():
     ap.add_argument('--ref', choices=sorted(REFS), required=True)
     a = ap.parse_args()
     cfg = REFS[a.ref]
-    R = Img(os.path.join(cfg['dir'], 'out', 'renut_image.bin'), starts_of(os.path.join(cfg['dir'], 'app', 'generated')),
-            cfg['code'][0], cfg['code'][1])
+    R = Img(os.path.join(cfg['dir'], cfg.get('image', 'out/renut_image.bin')),
+            starts_of(os.path.join(cfg['dir'], cfg.get('gen', 'app/generated'))), cfg['code'][0], cfg['code'][1])
     T = Img(os.path.join(ROOT, 'out', 'renut_image.bin'), starts_of(os.path.join(ROOT, 'app', 'generated')),
             TGT_CODE[0], TGT_CODE[1])
     out = os.path.join(ROOT, 'out', 'renut_map')

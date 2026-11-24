@@ -40,8 +40,8 @@ def main():
     ap.add_argument('--no-global', action='store_true')
     a = ap.parse_args()
     cfg = REFS[a.ref]
-    R = Img(os.path.join(cfg['dir'], 'out', 'renut_image.bin'), starts_of(os.path.join(cfg['dir'], 'app', 'generated')),
-            cfg['code'][0], cfg['code'][1])
+    R = Img(os.path.join(cfg['dir'], cfg.get('image', 'out/renut_image.bin')),
+            starts_of(os.path.join(cfg['dir'], cfg.get('gen', 'app/generated'))), cfg['code'][0], cfg['code'][1])
     T = Img(os.path.join(ROOT, 'out', 'renut_image.bin'), starts_of(os.path.join(ROOT, 'app', 'generated')),
             TGT_CODE[0], TGT_CODE[1])
     pairs = {int(k, 16): int(v['ssasr'], 16) for k, v in
