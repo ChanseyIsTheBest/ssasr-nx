@@ -444,6 +444,12 @@ bool AnswerOcclusionQuery(u32 query) {
     return renut_query_get_data_original_##subroutine(query, data, size, flags);                                  \
   }                                                                                                               \
   BANJO_RENUT_HOOK(subroutine, renut_query_get_data_##subroutine)
+// ssasr-nx (2026-11-25): this game's D3DQuery_GetData is sub_8217DD90 (D3DQuery_Issue sub_8217DB08: the two functions
+// holding 0xFFFFFEED, `li rX,-275` / `cmpwi crN,rX,-275`); its query object is XDK 2.0.11164's as above: the issued bit
+// 0x40 of the byte at +20 (`rlwinm. r11,r21,0,25,25`), type 9 at +4, the fence at +24 against the ring words, the block
+// pointers from +28 and their count at +148, each block's physical address (p & 0x1FFFFFFF) + (((p >> 20) + 0x200) &
+// 0x1000) read through 0xC0000000 (sub_8217DD90 at 0x8217DE4C-0x8217DE70).
+RENUT_D3DQUERY_GETDATA_HOOK(sub_8217DD90);
 
 // Render states, by their index in N&B's table (off_82E506F0).
 BANJO_RENUT_HOOK(sub_8213B1C0, SetRenderStateHook<10>);  // D3DDevice_SetRenderState_ZEnable  // katamari-nx: N&B sub_82635740, render state 10 setter (state tables, this game index 10)  // ssasr-nx: was sub_824DC2F8; routes ABD: Katamari state table 82AD8E48 row 10 col 1, ratio 0.571; N&B sub_82635740 state table 82D8A948 row 10 col 1; ilomilo sub_8220AC40 state table 824B4440 row 10 col 1
