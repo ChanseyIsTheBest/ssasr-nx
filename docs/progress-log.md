@@ -30,3 +30,10 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
 - Ryujinx data folder `D:\New folder\ryu-data\ssasr` made (bis, system, profiles, Config.json from katamari's; its own
   SD with `switch\ssasr-nx\{game_root,update,dlc}` junctions to the game, the update and the DLC packages).
 - The PC build waits for the build slot (Poker Smash's release build, then ilomilo's PC build).
+- 07:20-07:45 (the clock above ran ahead in my notes; these are the real times) the hook remap, the offsets, the
+  occlusion-query GetData, the three locks' unused second argument (ilomilo's wrappers), the gamma Flags forms;
+  0 of 338 hooks bypassed (tools/hook_bypass_check.py); arg-register check: 300 of 305 hooked functions read
+  Katamari's registers, the 5 others explained.
+- 07:36 First PC build started (D:\ssasr-nx, RENUT=ON, the xex's 57 shaders and the frontend's 232). XenosRecomp:
+  332 DXC errors of two kinds (POSITION1 as an interpolator, getWeights3D), fixed after the build.
+- The calling-convention censuses: entry none; exit reads only `twi 31,r0,22`.

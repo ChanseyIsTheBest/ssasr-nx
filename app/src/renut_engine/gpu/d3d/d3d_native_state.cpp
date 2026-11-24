@@ -1619,8 +1619,10 @@ constexpr u32 kExportNanVertexDone = 0x3594;  // katamari-nx: 0x34C4->0x34AC (ss
 constexpr u32 kExportFlags = 0x3598;  // katamari-nx: 0x34C8->0x34B0 (ssasr-nx: 0x34B0->0x3598)
 // N&B's switches for the two GPU workarounds below (dword_82E1A9E4/9E8). katamari-nx: XDK 2.0.5632 has no memexport
 // (no BeginExport / EndExport, the export hooks are not registered), so no such words: 0 = not set.
-constexpr u32 kSkipExportNanVertex = 0;
-constexpr u32 kSkipExport512Pixels = 0;
+// ssasr-nx: XDK 2.0.9328 has them (tools/d3d_data_addrs.py by ilomilo-nx's pairs: its 0x826C1870 / 0x826C1874 ->
+// 0x826A6BC0 / 0x826A6BC4, 1 / 1 each); this game's BeginExport sub_82137940 reads the export count at +13712 (0x3590).
+constexpr u32 kSkipExportNanVertex = 0x826A6BC0;
+constexpr u32 kSkipExport512Pixels = 0x826A6BC4;
 
 u32 GuestWord(u32 va) {
   if (!va)

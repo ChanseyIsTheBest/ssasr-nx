@@ -660,6 +660,16 @@ float4 tfetch3DLevel(uint resourceDescriptorIndex, uint samplerDescriptorIndex, 
         texCoord + offset / getTexture3DSize(resourceDescriptorIndex), lod), resourceDescriptorIndex, samplerDescriptorIndex);
 }
 
+// ssasr-nx (2026-11-25): getWeights for a volume (getWeights2D's form with the third coordinate): the fraction of each
+// coordinate in texels, which 24 of Sonic & SEGA All-Stars Racing's pixel shaders ask of a 3D texture (the first PC
+// build's "undeclared identifier 'getWeights3D'").
+float3 getWeights3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset)
+{
+    const float3 dimensions = isStackedTexture(resourceDescriptorIndex)
+        ? float3(getStackedTextureDimensions(resourceDescriptorIndex)) : float3(getTexture3DSize(resourceDescriptorIndex));
+    return select(isnan(texCoord), 0.0, frac(texCoord * dimensions + offset - 0.5));
+}
+
 // Fetches with denormalized coordinates (texCoordDenorm) address texels; sample with UVs instead.
 float2 texelToUV1D(uint resourceDescriptorIndex, float texCoord)
 {

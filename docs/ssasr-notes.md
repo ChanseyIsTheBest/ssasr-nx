@@ -199,6 +199,19 @@ non-volatile register before writing it on some path (ilomilo had 16):
   own note says marking such a function clobbers its callers).
 The diet stays off until each of the 27 is read (or a code-generation option keeps their non-volatiles exact).
 
+**Second pass (2026-11-25 08:00): the error raiser.** 25 of the 27 read their register only after `bl 0x8223E478`
+(or a call reaching it) with an error code (`li r4,4800` / `4801` / `3542`): sub_8223E478 is the game's varargs error
+raiser, which calls sub_8223E2C8 and has no epilogue after it (sub_8223E2C8 ends in longjmp `bl 0x823C0910`).
+`read_before_write.py --noreturn=823C0910,8223E2C8,8223E478` (9 no-return functions in the fixpoint) leaves 30 lines:
+the CR save shapes, setjmp's own copies, the two `xor r30`, the v64-v127 reads (kept), `sub_823CC024` (two data words
+after a function's `blr`, a pointer 0x823CC050 decoded as `lwz r17,-16304(r28)`; never called), and:
+- `sub_822E8618` (9,634 instructions, a state machine; r15-r18, r23-r28 read on case paths its compiler knew set);
+- four software-pipelined vector loops reading v14-v31 on their first pass (`sub_82575CD0`, `sub_825769B0`,
+  `sub_82536598`, `sub_824C3520`).
+share_registers is wrong for these (their non-volatile saves would be elided and their callers' registers clobbered),
+so the plan is `non_volatile_as_local_exclude` for the five and every direct caller (so the register they read is the
+caller's own ctx value, as on the console, wherever the caller set it).
+
 ## Media: what the game has (2026-11-25)
 
 - **Audio**: `Resource\Audio\**\*.str`, 16,019 files, 896 MB: every one a RIFF WAVE with an XMA2 fmt chunk (tag 0x166),
