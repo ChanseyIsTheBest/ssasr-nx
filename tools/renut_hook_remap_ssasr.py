@@ -5,7 +5,9 @@ Beautiful Katamari's addresses, XDK 2.0.5632) moved to Sonic & SEGA All-Stars Ra
 No Renut port is at XDK 9328, so each hook line is placed by up to three routes (tools/d3d_propagate.py's pairs):
   A  the base's Katamari address -> ssasr (out/renut_map/katamari_to_ssasr.json);
   B  the line's katamari-nx note `N&B sub_X` (N&B's title update 3, XDK 2.0.7978) -> ssasr (nb_to_ssasr.json);
-  C  by name: banjo-nx-ult's own hook line for the same D3D function name (its N&B address) -> ssasr.
+  C  by name: banjo-nx-ult's own hook line for the same D3D function name (its N&B address) -> ssasr;
+  D  ilomilo-nx's hook line for the same Katamari address (its `ilomilo-nx: was sub_K` note: ilomilo's address at
+     XDK 2.0.20209, whose device is this game's size) -> ssasr (ilomilo_to_ssasr.json).
 A line is placed when the routes it has agree (one route alone is placed too, marked "one route"); routes that
 disagree leave it unplaced for a look by hand. MANUAL (each with its evidence) wins over all.
 
@@ -33,6 +35,12 @@ NAME = re.compile(r';\s*//\s*([A-Za-z_][A-Za-z0-9_]*)')
 
 # Placed by hand (keyed by the base's Katamari address): (ssasr address, evidence). Filled as the checks find them.
 MANUAL = {
+    # 2026-11-25, read by hand (tools/fn_info.py, tools/ppc_dis.py):
+    '824DB7B0': ('821376D0', 'D3DVertexBuffer_Unlock: Katamari sub_824DB7B0 instruction for instruction (lwz r11,24(r3);'
+                             ' li r5,0; rlwinm r4,r11,0,0,29; b <UnlockResource 82140120>)'),
+    '824D4470': ('82175E38', 'SetVertexShaderConstantB: the bool constants at device word 2528 (addi r11,r11,2528), as'
+                             ' Katamari sub_824D4470; its twin 82175E98 is the pixel one (2532)'),
+    '824D44D0': ('82175E98', 'SetPixelShaderConstantB: device word 2532 (addi r11,r11,2532), as Katamari sub_824D44D0'),
 }
 
 
@@ -74,6 +82,19 @@ def nb_by_name():
     return by_name
 
 
+def ilomilo_by_kat():
+    """ilomilo-nx's placed hook lines: the base's Katamari address -> ilomilo's."""
+    out = {}
+    note = re.compile(r'ilomilo-nx: was sub_([0-9A-Fa-f]{8})')
+    for path in hook_lines('D:/ilomilo/ilomilo-nx/app/src/renut_engine/gpu'):
+        for line in open(path, encoding='utf-8', errors='replace'):
+            m = HOOK.search(line)
+            n = note.search(line)
+            if m and n and not line.lstrip().startswith('//'):
+                out[n.group(1).upper()] = m.group(2).upper()
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--apply', action='store_true')
@@ -83,6 +104,8 @@ def main():
     k2s = json.load(open(os.path.join(mp, 'katamari_to_ssasr.json')))
     n2s = json.load(open(os.path.join(mp, 'nb_to_ssasr.json')))
     by_name = nb_by_name()
+    i2s = json.load(open(os.path.join(mp, 'ilomilo_to_ssasr.json')))
+    k2i = ilomilo_by_kat()
     rehook = set(x for x in a.rehook.split(',') if x)
     report, counts = [], {}
     for path in hook_lines(GPU):
@@ -114,6 +137,10 @@ def main():
             if nbn and nbn in n2s and nbn != nb:
                 e = n2s[nbn]
                 routes['C'] = (e['ssasr'], f"by name N&B sub_{nbn} {e['how']}" + ('' if e['same_shape'] else f", ratio {e['ratio']}"))
+            ilo = k2i.get(kat)
+            if ilo and ilo in i2s:
+                e = i2s[ilo]
+                routes['D'] = (e['ssasr'], f"ilomilo sub_{ilo} {e['how']}" + ('' if e['same_shape'] else f", ratio {e['ratio']}"))
             targets = {v[0] for v in routes.values()}
             target, why = None, ''
             if kat in MANUAL:

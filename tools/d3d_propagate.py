@@ -18,6 +18,7 @@ routes agree:
 
   python -I tools/d3d_propagate.py --ref katamari
   python -I tools/d3d_propagate.py --ref nb
+  python -I tools/d3d_propagate.py --ref ilomilo
 Writes out/renut_map/<ref>_to_ssasr.json ({ref address: {ssasr, how, same_shape, ratio}}) and
 out/renut_map/state_tables_<ref>.txt.
 """
@@ -39,6 +40,13 @@ REFS = {
         'dir': 'D:/renut-ultimate/base',
         'code': (0x82210000, 0x82A05350),
         'tables': ((0x82AD8E48, 101), (0x82AD9308, 20)),
+    },
+    # ilomilo-nx (XDK 2.0.20209, Title Update #1; its hooks moved from the base's by its own routes): this game's
+    # device is the same size (0x5F00), so its Direct3D is a third route.
+    'ilomilo': {
+        'dir': 'D:/ilomilo/ilomilo-nx',
+        'code': (0x820B0000, 0x824A6B44),
+        'tables': ((0x824B4440, 101), (0x824B4900, 20)),
     },
     'nb': {
         'dir': 'D:/Banjo kazooie port/banjo-nx-ult',
