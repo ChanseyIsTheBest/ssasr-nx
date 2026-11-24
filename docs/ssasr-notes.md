@@ -167,3 +167,50 @@ ilomilo's pairs):
 The renderer's direct guest calls: GetCurrentThreadId `sub_82133058` (Katamari `sub_824C1C10`, the same three
 instructions), XMemFree `sub_82611B28` (the game's own allocator behind XMemFree: CreateVertexBuffer frees with
 `lis r4,0x24800000; bl` to it).
+
+## The calling convention (2026-11-25, step 2)
+
+On the generated tree after post_codegen in full:
+- `tools/cc_entry_census.py`: 20,490 functions, 364 read a vector register on entry (the non-volatile v64-v127 save /
+  restore helpers' shapes, v1-v2 arguments); 5,869 pointer-reached functions, **"reading v0 or v32-v63 on entry (must
+  be none): none"**.
+- `tools/cc_exit_census.py`: 7,171 indirect call sites, 69 with a register of EXIT_DEAD read after the call, all r0;
+  `tools/cc_exit_reads.py`: **all 154 reads are `twi 31,r0,22`**, the unconditional trap the compiler puts after a call
+  that does not return (TO = 31 traps whatever r0 holds): value-independent.
+
+So the machine copies' register liveness keeps the base's defaults (`SASRT_REG_LIVENESS_EXIT_ABI` and `_HOOKS_ABI`
+on); no `scratch_vectors_read_on_entry.txt`.
+
+## The register diet: not yet (2026-11-25)
+
+The three codegen keys left out (`non_volatile_as_local`, `elide_lr_stores`, `non_argument_as_local`) were audited on
+scratch code generations (`out/audit/manifest_gen.toml` / `gen2.toml`: the app's config with absolute paths, out of the
+tree, without and with them). `tools/read_before_write.py out/audit/gen2 --noreturn=823C0910`: **55 functions** read a
+non-volatile register before writing it on some path (ilomilo had 16):
+- the CR save shapes (`mfcr` before any write: cr_as_local's, already on) in eight functions; setjmp (`sub_823C0C30`)
+  and the four setjmp callers' `env.* = *` copies; two `xor r30,r30,r30`;
+- XDK / library vector code reading v64-v127 that nothing sets (the base's `non_volatile_as_local_keep = ["v64-v127"]`
+  covers it) and five functions reading v14-v31;
+- **27 ordinary functions reached by `bl`** (0x82260818-0x823CC024: the game's own code) that read r14-r31 / f26-f30
+  only on paths where an earlier branch skipped the register's set: e.g. `sub_82269DA8` sets r30 in a search loop
+  that a flag test at 0x82269DC4 can skip, then passes r30 to `sub_82267BD0` as r6 on every path. On the console that
+  is the caller's r30; with the diet it would be 0. Whether each such value is used (a dead path) needs reading each
+  one; share_registers is wrong for them (they are not split pieces: their prologues save and restore, and the tool's
+  own note says marking such a function clobbers its callers).
+The diet stays off until each of the 27 is read (or a code-generation option keeps their non-volatiles exact).
+
+## Media: what the game has (2026-11-25)
+
+- **Audio**: `Resource\Audio\**\*.str`, 16,019 files, 896 MB: every one a RIFF WAVE with an XMA2 fmt chunk (tag 0x166),
+  **mono**, at about 48 kHz (each file's stored rate is a few Hz either side, 47,992-48,008: the encoder's own figure).
+  The base's RIFF XMA path (`.xmo`, culdcept-nx's RXXMAOP1, 48 kHz only) fits them; the installer's `near_hz` must cover
+  +-8 Hz. Banks: `.abc` / `.xml` (fe, TestLib), `AAELists\*.axml`.
+- **Movies**: `Resource\Movie\{Logos,Gameplay,Credits}.usm` (15, 233, 238 MB), CRI Movie 2.04 / MPV 2.067 (built
+  2009-10-05/07; the strings at 0x82098CF9 and 0x8209A349), opened as `game:\Resource\Movie\%s.usm` (0x820E3F88,
+  sub_825FE870). The H.265 path needs this game's own Sofdec hooks (sasrt-nx's are for a later CRI release): not done.
+- **Archives**: `packfile.xpac` (2.1 GB, 1,105 entries), mostly zlib streams already (the entries' own compression or
+  Sumo's zlib-compressed chunk files), so LZ4 / ZXC packing gains little on it.
+- **Run-time shaders**: the image carries the D3DX HLSL compiler and HLSL source text (`float3 g_vFaceX : register(vs,
+  c0);` ...): some shaders are compiled at run time, so PC runs capture them (Renut's shader_capture) for the build.
+- **Occlusion queries**: the game issues D3D occlusion queries (D3DQuery_Issue sub_8217DB08, GetData sub_8217DD90);
+  the base's answer (blur_renut_occlusion_queries, on) is wired to GetData.
