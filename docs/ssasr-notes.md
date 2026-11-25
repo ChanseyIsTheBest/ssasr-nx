@@ -709,3 +709,40 @@ The logs were read over sys-ftpd into `out/console_runs/rc2_1/` (not committed) 
 - Options, none taken (the picture ones are the user's decision): dynamic resolution in handheld
   (`banjo_renut_dynamic_resolution_handheld`, 540-720 lines against 34.5 ms); docked mode (768 MHz GPU); SMAA off
   (2.9 %); specialising the shadow-tap fetch code in the translator (same picture); the depth resolves (6.8 %).
+
+## The GPU goal: 33.3 ms, pixel-identical, stock clocks (2026-11-25 23:28 to 2026-11-26 23:28; the user: "work on
+## pixel identical gpu changes no clock changes either to GPU ms down to 33.33ms for a total of 24 hours")
+
+### Why the race cost 69 ms: the generic shader variants (found 23:35-23:50)
+
+- The run-4 race drew most of its pixel shaders with their **generic** variants. The renderer specialises a pipeline
+  per draw (the GPU rounds' words: the alpha function 903, the plain fetches and the 1x fold 926, the stacked-3D words
+  934-936, the fetch conversion words 950-957); a variant not in `deko3d_shaders.bin` is compiled on the console in
+  the background while the draws use the generic one. The console's own line at 23:12:30: "531 stages given the
+  generic variant meanwhile", 30 uam compiles in the whole run (`banjo_deko3d_background_compile_share` 10 %: a
+  compile of ~0.36 s then a rest of ~3.2 s, about 0.3 a second; half an hour of play for one track's variants).
+- The rc2 cache (out/dksh1, made from the 14:xx emulator list: logos, profile, test drive's start) had **6 of the 80**
+  race variants of the profile's top 25 pixel shaders; even the emulator's SD cache (21:53) had none of PS
+  1A491BCB40E63231's. The base GLSL of all 92 run-time variants the console logged matches out/deko3d_shaders/glsl_opt
+  byte for byte (FNV-1a of the text), so a cache made on the PC hits on the console.
+- uam's code, generic against the race variant (scratchpad race_vs_generic.py over the cache): PS 1A491BCB40E63231
+  3,447 instructions / 49 registers / 44 fetches against 311 / 34 / 18; B108861FA53B5A06 3,536 against 327;
+  C9626FD645748341 1,839 / 70 against 315 / 69; 8236CD80AC47815D 3,287 against 305. Time in proportion to
+  instructions (optimistic for the fetches and the fill) puts the top 30 shaders' share of the race from 62 % to
+  about 10 %, the frame near 33-40 ms. The console decides.
+- Three heavy shaders (D0FE438DE4862FFC 7.6 ms, 3DD6E60433C4DB4A 6.3, 073639875A1BFB3A 6.1 in the profile's sum) have
+  no race key in the emulator's list: the console's own pipeline list and a `banjo_deko3d_log_misses` run give them.
+
+### Done (same pixels by construction)
+
+1. **out/dksh2/deko3d_shaders_b.bin** (16,643 variants, 0 failed; 2,671 new): tools/deko3d_variant_cache.py --generic
+   --round-guess over the emulator's 21:51 pipeline list (6,456 pipelines) and out/dksh1's, the run-time variants of
+   the console's logs and of every emulator run, merged over the emulator SD's cache (a superset of rc2's). All 80 race
+   variants of the top shaders are in it. Its index beside it (below).
+2. **tools/deko3d_cache_index.py**: NAME.idx as the console writes it (its bytes equal the index the runtime wrote for
+   the emulator SD's cache), so the first start with a new cache reads the index and does not walk 468 MB of SD card.
+3. **`ssasr_gpu_round_urgent`** (render/pipeline.cpp, on): a specialised pipeline a draw asked for whose key has the
+   GPU rounds' words compiles its missing variants at once on the prebuild worker, as banjo-nx's fetch-specialised
+   (terrain) pipelines do, instead of behind the 10 % share's rests. Not for the list's boot prebuild. The deko3d 10 s
+   line counts them. For tracks and racers no list has recorded yet: the draws still take the generic pipeline until
+   then, but for seconds, not half an hour. NRO 23:54 (app/out/switch, md5 48a09a13).
