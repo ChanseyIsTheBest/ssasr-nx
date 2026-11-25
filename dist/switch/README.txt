@@ -55,4 +55,9 @@ Known
   it compiles in deko3d_shaders.bin, so later starts are faster).
 - The game's audio can feed XAudio2 a NaN frequency ratio here (not on the 360); ssasr_resample_nan_guard (on) keeps
   the audio thread from looping on it (the game froze without it). Its origin is still being looked for.
-- The movies play through the game's own CRI decoder (the installer's H.265 re-encode is not for this game yet).
+- The movies: your own files play through the game's own CRI decoder (MPEG-1 on the CPU). The web installer
+  (ssasr-nx-installer) can re-encode them to H.265 (Resource/Movie/NAME.usm.hevc.lz4b, 509 -> 194 MB), which this NRO
+  shows on the console's video hardware (ssasr_hevc_movies, on); a picture without the installer's tag still goes to
+  the game's decoder, so both kinds of file work.
+- The web installer also packs the game's files (LZ4; the movies ZXC) and can re-encode the sounds to Opus
+  (NAME.str.xmop); the NRO reads all of these in place of the original files.
