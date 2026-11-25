@@ -176,9 +176,13 @@ function(rexglue_switch_add_nro target_name)
     # Changing the icon must re-run packaging even when executable sources are unchanged.
     set_property(TARGET ${target_name} APPEND PROPERTY LINK_DEPENDS "${ARG_ICON}")
     set(_dir "$<TARGET_FILE_DIR:${target_name}>")
+    # ssasr-nx (2026-11-25): nacptool through rexglue_nacp.cmake (no shell), the title's "&" as __AMP__: cmd.exe split
+    # "Sonic & SEGA All-Stars Racing" at the "&" in the POST_BUILD line.
+    string(REPLACE "&" "__AMP__" _nacp_name "${ARG_NAME}")
     add_custom_command(TARGET ${target_name} POST_BUILD
-        COMMAND "${REXGLUE_NACPTOOL}" --create "${ARG_NAME}" "${ARG_AUTHOR}" "${ARG_VERSION}"
-            "${_dir}/${target_name}.nacp"
+        COMMAND "${CMAKE_COMMAND}" "-DNACPTOOL=${REXGLUE_NACPTOOL}" "-DNAME=${_nacp_name}" "-DAUTHOR=${ARG_AUTHOR}"
+            "-DVERSION=${ARG_VERSION}" "-DOUT=${_dir}/${target_name}.nacp"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_nacp.cmake"
         COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${target_name}>"
             "${_dir}/${target_name}.stripped.elf"
         COMMAND "${CMAKE_STRIP}" --strip-all "${_dir}/${target_name}.stripped.elf"
