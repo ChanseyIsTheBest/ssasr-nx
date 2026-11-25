@@ -568,3 +568,50 @@ call outside the copy; 148 of them with different stores before the stop: counte
 reverb's copy: its 1,462 guarded calls in gb_8a, 0 differences, and it runs unguarded in every normal run (race1).
 (The 18:20 look at the start line's whale splash: the user confirmed the waterfall is right as fixed at 14:00; the
 frame that looked wrong was hang1's, from before the fix.)
+
+## The CRI USM movies as H.265 (2026-11-25, 18:20-19:10; the user: "work on the CRI stuff now", "read the media
+compression guide in the ultimate base")
+
+The movies: Resource/Movie/Logos.usm (15.4 MB, 255 pictures), Gameplay.usm (243.9 MB, 2,901: the intro / attract
+movie) and Credits.usm (249.6 MB, 8,864): CRI Movie 2.04 / CRI MPV 2.067 (built 2009-10), MPEG-1 1280x720 at 30 fps
+with ADX audio, 486 MiB. The base's method (docs/media-compression.md, "CRI Sofdec2 .usm": sasrt-nx's): the installer
+writes NAME.usm.hevc (RXSFDH01: the USM byte for byte but each picture's slice data, which becomes one slice header, a
+10-byte tag and zeros; plus the H.265 frames), and the port's hook on CRI MPV's slice loop finds the tag, takes the
+slices off the stream without decoding them, and writes the H.265 picture (the Switch's NVDEC through nxvideo) into the
+coded picture's planes. The game's own player, timing, audio and colour conversion are untouched.
+
+- **This game's MPV**: tools/func_match.py (each function's PowerPC words with branch targets and 16-bit immediates
+  masked, ranked by difflib against this game's functions of a similar length) matched sasrt-nx's MPV 2.082 functions:
+  the slice loop sub_823EAEC8 (0.912), the slice decoder sub_823EABD8 (0.909), the macroblock decoders' last call
+  sub_823E6E60 (0.909), the next start code sub_823E8130 (0.915); reading the loop gave the slice check sub_823E8698
+  and the error path sub_823E6308. The decoder's fields past +5000 are 4 bytes later than sasrt's (slice count +5040,
+  last / total macroblocks +5208 / +5220, chunk +5292, slice errors +5412, stop +5416, thread pool +5420); +4968 and
+  the picture block at +4976 are where sasrt's are.
+- **The hook** (app/src/ssasr_usm_movies.cpp): a look at the first slice (GetChunk / UngetChunk on the stream joint)
+  before Sofdec runs; a tagged picture is taken slice by slice as Sofdec would consume it and its H.265 picture written
+  (keys ssasr_hevc_movies, ssasr_hevc_nvdec, ssasr_hevc_decode_priority, ssasr_hevc_log, ssasr_usm_planes "UVY"); an
+  untagged one goes to Sofdec as before, so the disc's files play as they did. This SDK's FFmpeg has no MPEG video
+  decoder, so sasrt's host-MPEG-1 mode is left out. A new hook needs post_codegen in full (tools/direct_calls.py makes
+  every unhooked call a direct __imp__ call: hook_bypass_check.py named the one bypassed call).
+- **The 64-byte prefix**: CRI Movie 2.04 starts every video payload with 64 zero bytes before the MPEG data (all 12,020
+  video chunks of the three USMs); sasrt's demuxer (3.11) has none and said "the video does not start with a sequence
+  header". tools/hevc_usm_pack.py (sasrt's, copied) and the installer's lib/usmh.js skip it (it stays stored bytes).
+- **Made and checked**: Logos.usm.hevc by the PC packer (libx265) 15.4 -> 4.9 MB; by the installer's own code in the
+  built-in browser (wasm/mpeg1 + the browser's H.265 encoder, test/usm_browser.html) 15.4 -> 5.2 MB in 3 s, and
+  Gameplay.usm 243.9 -> 89.2 MB in 133 s. hevc_usm_pack.py --check on the browser's Logos: 0 bytes differ outside the
+  slice data, all 255 tags in place, 69.3 dB mean PSNR against ffmpeg's MPEG-1 decode (50.7 dB the lowest frame).
+- **On the Switch build (emu_hevc2, 19:38, Ryujinx, the three stand-ins ZXC-packed as the installer writes them,
+  ssasr_hevc_nvdec false: Ryujinx has no H.265 NVDEC):** "the first tagged movie picture (movie id 1, picture 0): its
+  slices skipped, its H.265 picture shown"; Logos.usm.hevc and Gameplay.usm.hevc pictures shown from H.265 in order
+  (1,500 pictures in the run's 200 s, all but one frame from the read-ahead); FFmpeg 7.1's software decode about 85 ms a
+  picture in the emulator (the console's NVDEC: a few ms, the base's figures). The disc's own USMs (no tags) still go to
+  Sofdec: emu_movie1 played them as before.
+- **ZXC for the movies, LZ4 for the rest** (the user: "zxc compress the movies and l4z compress all other game files
+  unless zxc gives a sig better result"): test/codec_compare_node.mjs (the installer's own packers, every file both
+  ways): ZXC is nowhere significantly better (at most 1.5 % smaller than LZ4: the movies; packfile.xpac 0.4 %; 4,047.6
+  MB to 3,859.6 MB with LZ4, 3,842.5 MB with ZXC), so game.json packs the USMs with ZXC (off the "as is" list) and the
+  rest with LZ4. ZXC-packed USMs play on the PC (zxc_pc1: the logos and the whole intro).
+- **Sizes now** (decimal GB): the game files the package takes 4.04; after LZ4 3.85; with the movies as H.265 (0.51 to
+  0.19) 3.53; with the sounds as Opus too (0.88 to about 0.56: voices 47-49 %, music 81 % of their size, measured on
+  the music, the character voices and the English commentary) about 3.21. The whole package with the shader package
+  (0.59), the DLC (0.16) and the NRO (0.05): 4.65 with LZ4 only, 4.33 with H.265, about 4.01 with H.265 and Opus.

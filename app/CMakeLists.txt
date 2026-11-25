@@ -214,6 +214,8 @@ set(RENUT_SOURCES
     src/renut_engine/title_update.cpp
     # ssasr-nx (2026-11-25): the audio-thread hang's diagnostic (ssasr_diag_resample_nan, off by default).
     src/ssasr_resample_diag.cpp
+    # ssasr-nx (2026-11-25): the USM movies shown from H.265 (NAME.usm.hevc from the web installer; sasrt-nx's hook).
+    src/ssasr_usm_movies.cpp
 	src/renut_engine/FPS.cpp
     # CPU/GPU profiler ported from UnleashedRecomp-NX (see src/profiler/profiler.h).
     src/profiler/profiler.cpp
