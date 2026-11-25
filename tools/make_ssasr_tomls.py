@@ -42,6 +42,8 @@ SHIPPED = {
     'renut_shadow_resolution': '"1x"',
     'renut_ambient_occlusion': '"Half"',
     'renut_post_process_precision': '"Game"',
+    # The game's own gamma ramp, as the 360's display applies it (the user, against console footage, 2026-11-25).
+    'banjo_renut_game_gamma': 'true',
     'frame_cap': '"Off"',
     'target_refreshRate': '-1',
     'masseffect_renderer_native': 'false',

@@ -8,6 +8,10 @@
 #   - 720 lines in both modes (the console scales to the TV); 1080 docked is a config;
 #   - no forwarder (three cores): banjo_forwarder_program_id = "" (a forwarder made by the user sets its own id).
 msaa_level = 1
+# ssasr-nx (2026-11-25, the user against console footage: "the gamma is a bit too bright compared to the real console"):
+# the gamma ramp the game loads, as the 360's display applies it (64 -> 193, 128 -> 462 of 1024: about x^1.2; the base
+# leaves it off). Both Renut and the emulated GPU drew without it, brighter than the console.
+banjo_renut_game_gamma = true
 banjo_renut_render_height_docked = 720
 banjo_renut_display_height_docked = 720
 banjo_forwarder_program_id = ""

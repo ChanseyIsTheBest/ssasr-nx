@@ -367,8 +367,14 @@ side by side (out/lighting_compare.jpg: before / fixed / fixed with the game's g
 under the roofs were lit; with all three cascades they are shadowed as on the emulated GPU. Brightness of the same view
 (mean RGB, share of pixels at 250+): Renut 122/131/138, 30 %; emulated 128/135/142, 34 %; Renut with the game's ramp
 111/120/128, 30 %. So the very bright, saturated look is the game's own; the game's ramp (0 -> 0, 64 -> 193, 128 -> 462,
-255 -> 1023 of 1024: about x^1.2) darkens below the emulated GPU's picture, which does not apply it either: left off
-(the user's decision).
+255 -> 1023 of 1024: about x^1.2) darkens below the emulated GPU's picture, which does not apply it either.
+
+**The game's gamma ramp on (12:25, the user, with console footage of the title screen and the start line: "the gamma is
+a bit too bright compared to the real console").** The 360's display applies the ramp the game loads; Renut (and the
+emulated GPU) did not. `banjo_renut_game_gamma = true` in this port's settings: app/ssasr_switch_defaults.toml (the
+NRO's built-in settings), tools/make_ssasr_tomls.py's SHIPPED (dist renut.toml) and the PC runs' app/out/pc/renut.toml.
+The footage's roof shadow across the left half of the track is mid-race, nearer the arch than the test drive's camera at
+the line; at the line the emulated GPU's shadow matches Renut's. To check in a real race.
 
 **The freeze guarded (build 8, 12:05).** light1 caught it with the wrapper: XAudio2's sample-rate converter entered with
 rate 0x7FC00000; the object's words +0x58..+0x64 = 1.0, 1/1024, 2.0, NaN (current, minimum `XAUDIO2_MIN_FREQ_RATIO`,
