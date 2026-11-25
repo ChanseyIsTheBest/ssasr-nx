@@ -841,6 +841,9 @@ this run's own compiles) go into out/dksh4, so the user's console starts those t
 emu_cup2 (01:27-02:03, out/emu_cup_long.toml: the same held to 2,150 s): the emulator's save had moved the menus on,
 so this run raced three other tracks (their audio FFE, HDE, SME); 1,147 more misses, no draw waited. Into out/dksh5.
 The PC build compiles with the GPU items (02:05; they act on deko3d only).
+Coverage runs while the console slept (out/emu_cup_long.toml; each run the emulator's save starts further on):
+emu_clear1 (the snow track), emu_cup3 (FFM, SAM: 709 misses), emu_cup4 (HDM, JSM, SHH, SMM: 1,818 misses). Each
+list and its misses into the next pruned cache: out/dksh7 (33,261), dksh8 (37,389), dksh9 (45,501 variants, 719 MB).
 
 ### The race frame's structure (the console's own [trace] of 23:12:00 in run 4, and emu_slice1's [drawlog])
 
