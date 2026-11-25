@@ -655,3 +655,12 @@ ones (the race in Ryujinx goes another menu path).
   addresses change from run to run (nanw1: none of race1's), and a watchpoint on a busy word slows the game to a
   crawl. Next: take the address from the run's own first guard line and watch that voice's +60 (the same voices take
   NaN again within seconds), or hook the game's own pitch setter once found.
+- **Caught (nanw3, 22:20):** with this run's own NaN voices watched (tools/nan_watch.ps1 -Address guard: the first
+  guard lines name them, the watch on state + 60), the NaN write was stopped on the audio thread (F800004C) in
+  sub_8235D438 (the converter's SetParameters: f0 = *r4, state+24 = f0 x state+56, state+68 = f0), reached through
+  sub_8238EA70 (a forwarder to the converter's vtable slot 3) from sub_8236C938, which applies XAudio2's queued commands:
+  a command of type 2 (+8) carries the ratio at +24. So the NaN is in a command the game thread queued through the API
+  (SetFrequencyRatio), not made on the audio thread. The 28-entry table at 0x82049C90 is not the source voice's public
+  vtable (slot 6 copies three words under a lock, slot 25 is a destructor). Next: find the routine that queues type-2
+  commands (it writes +8 = 2 and the float at +24) and hook it to log the game thread's guest back chain when the float
+  is NaN; that names the game's pitch code.

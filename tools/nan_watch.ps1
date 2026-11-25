@@ -25,7 +25,21 @@ $p = Start-Process -FilePath $exe -ArgumentList $runArgs -WorkingDirectory $dir 
 Write-Output "started pid $($p.Id)"
 $deadline = (Get-Date).AddSeconds($Seconds)
 Start-Sleep -Seconds $AttachAt
-if (-not $p.HasExited) {
+# -Address "guard": the voices' addresses change from run to run, so wait for this run's first resampler-guard lines
+# and watch those voices' requested ratio (state + 60): the same voices take a NaN again within seconds.
+if ($Address -eq "guard") {
+  $states = @()
+  while ((Get-Date) -lt $deadline -and -not $p.HasExited -and $states.Count -lt 2) {
+    Start-Sleep -Seconds 1
+    if (Test-Path $log) {
+      $states = @(Select-String -Path $log -Pattern 'resampler guard.*voice state ([0-9A-F]{8})' -AllMatches |
+                  ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -Unique -First 2)
+    }
+  }
+  $Address = ($states | ForEach-Object { '0x{0:X8}' -f ([Convert]::ToUInt32($_, 16) + 60) }) -join ','
+  Write-Output ("watching this run's voices: " + $Address)
+}
+if (-not $p.HasExited -and $Address) {
   $cmds = Join-Path $logs "lldb_cmds.txt"
   $lines = @("process attach --pid $($p.Id)")
   $i = 1
@@ -37,10 +51,11 @@ if (-not $p.HasExited) {
     $lines += "watchpoint modify -c `"((*(unsigned char*)$h) & 0x7F) == 0x7F && ((*(unsigned char*)$b1) & 0x80) == 0x80`" $i"
     $i++
   }
-  $lines += @("watchpoint list", "continue", "thread backtrace -c 30", "register read", "watchpoint list",
-              "process detach", "quit")
+  $lines += @("watchpoint list", "continue", "image list -o -f renut.exe", "thread backtrace -c 30", "register read",
+              "watchpoint list", "process detach", "quit")
   $lines | Set-Content -Encoding ascii $cmds
   $out = Join-Path $logs "nan_watch.txt"
+  $env:LLDB_USE_NATIVE_PDB_READER = "1"  # the PDB's names (sub_XXXXXXXX) in the backtrace
   $l = Start-Process -FilePath $lldb -PassThru -WindowStyle Minimized -RedirectStandardOutput $out `
        -RedirectStandardError ($out + ".err") -ArgumentList @("-b", "-s", "`"$cmds`"")
   $left = [int](($deadline - (Get-Date)).TotalMilliseconds)
