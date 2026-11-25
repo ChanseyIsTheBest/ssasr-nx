@@ -763,13 +763,14 @@ about 200 stages, the race's heaviest shaders among them, drew generic code from
 - out/dksh3: the same build again with this run's pipeline list, its misses and the emulator SD's cache (with those
   251 compiles) merged.
 
-### rc3 (00:17) and rc4 (01:23), removed; now rc5 (02:16): `D:\sonic & sega all star racing\builds\2026-11-26_0216_rc5`
-### the 00:24 NRO md5 435b5c78 with out/dksh6's 32,938 variants and their index
+### rc3 (00:17), rc4 (01:23) and rc5 (02:16), removed; now rc6 (03:01):
+### `D:\sonic & sega all star racing\builds\2026-11-26_0301_rc6`, the 02:52 NRO md5 6d359e50 with out/dksh7 (33,261 variants)
 
 out/dksh5 (every list and log, every guess: 44,235 variants, 978 MB) was pruned to out/dksh6 (`--prune`, no
 alpha-function guesses: what the six emulator races built, the console's and the emulator's logged run-time variants,
 every shader's generic variant): 32,938 variants, 607 MB, all 96 race variants of the profile's 25 heaviest pixel
 shaders in it. A variant it lacks is compiled at once on the console (ssasr_gpu_round_urgent) and kept on the card.
+out/dksh7 (03:01): the same over the snow track's pipelines too (emu_clear1): 33,261 variants, 610 MB.
 
 The 23:54 NRO (md5 48a09a13), out/dksh3's cache (19,336 variants) and its index, the shipped toml. The package
 script first put it in D:\builds (run through the D:\ssasr-nx junction, whose parent is D:\); moved, and the script
@@ -780,7 +781,7 @@ now resolves the junction. The empty D:\builds it made is left (the shell refuse
 The tools: tools/switch_remote.py (MSYS_NO_PATHCONV=1 in Git Bash; local paths as D:/...), tools/console_drive.py,
 tools/gpu_profile_summary.py, tools/ab_gpu_sum.py. Announce "ssasr console start" / "done" to the other sessions.
 1. `switch_remote.py get pipeline_list.bin` (the console's own keys) and the newest logs: for the next cache.
-2. `put` rc5's ssasr-nx.nro, deko3d_shaders.bin and deko3d_shaders.bin.idx (about 750 MB, ~5 min at ~2.5 MB/s) and
+2. `put` rc6's ssasr-nx.nro, deko3d_shaders.bin and deko3d_shaders.bin.idx (about 750 MB, ~5 min at ~2.5 MB/s) and
    out/console_runs/gpu1/ssasr_clean.toml as ssasr.toml (the shipped settings: the headline number).
 3. `shot`: the Home menu; launch only from this game's own tile (the guide's rule), else tell the user. Title id after.
 4. Menus by screenshots (the Switch's B confirms: the Xbox layout); a single race at Seaside Hill as in run 4.
