@@ -123,3 +123,11 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   emulator and PC run screenshots, RenderDoc captures, audio dumps, the H.265 test movies, RenderDoc exports, two
   tools' scratch folders and the superseded rc1 removed (about 5 GB; the logs, the build folders, the shader pipeline's
   files, the extracted DLC the record tools read, and the user's game, update and DLC files kept).
+- 2026-11-25 23:28 to 2026-11-26 23:28, the GPU goal (the user: "work on pixel identical gpu changes no clock changes
+  either to GPU ms down to 33.33ms for a total of 24 hours"; "work uninterrupted"). 23:35-23:55: the console's race had
+  drawn most of its pixel shaders with their generic variants (rc2's cache: 6 of the top shaders' 80 race variants;
+  the console compiled 2 more in the background in the whole race): out/dksh2 and out/dksh3 (every recorded race
+  variant), tools/deko3d_cache_index.py, ssasr_gpu_round_urgent. 00:00-00:08 Ryujinx (emu_gpu1): no top race shader
+  missed the cache. 00:17 rc3. 00:24 ssasr_depth_slice_direct (A/B 301), checked in Ryujinx (emu_slice1). 00:45 a
+  long Ryujinx run through the Chao Cup for the other tracks' variants (emu_cup1). The console has been asleep since
+  about 23:25 (sys-botbase and FTP do not answer): nothing measured on it yet.

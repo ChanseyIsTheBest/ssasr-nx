@@ -783,3 +783,24 @@ now resolves the junction. The empty D:\builds it made is left (the shell refuse
    shadows on the track at 363 s, the stands' roof at 272 s): a layer the views missed would leave them out.
 - Looked at and left: the shadow maps as D32F without stencil (sasrt-nx's item 68): draws use the 1024x1024 target's
   stencil here ("[formats] stencil used by a draw"), so not provably the same.
+
+### The other tracks' variants (Ryujinx emu_cup1, 00:34-01:01: the race script held on to 1,500 s)
+
+out/emu_cup_misses.toml (the race toml, RT and A every 8 s to 1,500 s, `banjo_deko3d_log_misses`): the Chao Cup's
+race 1 (Seaside Hill), race 2 (the casino track, its audio BHE; renders right at 866 s) and race 3 (SAE). 1,284
+variants missed the cache there (the new tracks'); its pipeline list, those misses and the emulator SD's cache (with
+this run's own compiles) go into out/dksh4, so the user's console starts those tracks on their own variants too.
+
+### The race frame's structure (the console's own [trace] of 23:12:00 in run 4, and emu_slice1's [drawlog])
+
+30 memory-export draws (skinning) into the 1280x736 target; six 64x64 passes (a few draws each) resolved into slices
+0-5 of one stacked texture (the racers' icons); the three shadow cascades into the 1024x1024 target (47, 123 and 257
+draws), each depth-resolved into slices 0-2 of the stacked shadow texture; the scene at 1280x720 (937 draws, then its
+depth resolved for the effects, then 214 more), colour-resolved in the 360's two EDRAM tiles (rows 0-368 and 368-720);
+the bloom chain (640x360 / 640x384, 320x192, 160x96); a clear and two-tile resolve that blanks the scene texture
+before its reuse; the composite (PS 2B45758E20AE9E6D at 1280x736); a downsample chain of ten single-rectangle draws
+(PS CA5502336441F260) each resolved with its own shrinking rect (640x360 ... 8x8, the last into guest memory: the
+luminance the CPU reads); the HUD (61 draws); the final resolve. Barriers per race frame (run 4's counters): about
+28 full, 48 fragment, 15 primitive; 10 buffer copies; 657 draws. The resolves already copy only their rects: nothing
+there to take but the cascades' slice copies (item 4) and the blanking resolve (one 1280x720 copy of a cleared target,
+~0.1 ms, left).
