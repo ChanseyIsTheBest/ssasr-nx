@@ -382,3 +382,25 @@ maximum, requested frequency ratio): the game set a NaN frequency ratio on a voi
 pass a NaN). `ssasr_resample_nan_guard` (on) gives the converter 1.0 for a NaN / infinite / huge rate and 0 for such a
 position: light3 and light4 (2 and 1 guard actions, two voices at the same moment) ran through. The NaN's origin in the
 game (its pitch or Doppler maths) is still to be found; the RR6 session was asked whether another port saw it.
+
+## The waterfalls' glow through the roofs (2026-11-25, the user: "these two faint vertical stripes shouldn't be there")
+
+Faint vertical glow columns on the underside of the right stands' roof at the start line, none on the emulated GPU
+(out/waterfall_zoom.jpg). The frame (fuzzy1's draw log at the line): after the scene, two full-screen draws
+(`ps 106A6E087375931D`) read the resolved full-resolution depth (`g_depth_texture`), pick texels for a 2:1 downsample and
+write the depth words as colour (`oC0 = r0.zyxw`) into a 640x360 8_8_8_8 target (A3012070) whose EDRAM base and pitch
+are those of the 640x384 depth target A3011170 (base 192, pitch 640), with a stencil pass in the same draws. Then the
+bloom source pass (`ps FAD91613715E5550`, `6BEEB448901A00F9`: the waterfalls' glow sheets into a 640x384 colour target
+cleared with flags F, colour only) tests depth (`>=`, reverse Z) against A3011170, which on the console is that copy.
+Renut keeps each view as its own host target, so the depth was empty and the glow passed everywhere; blurred by the
+bloom chain it showed as the columns. Three parts:
+- `sasrt_renut_depth_restore` (the base's, off by default since it turned Sonic 4's sky white) on for this game
+  (app/ssasr_switch_defaults.toml, the dist tomls, the PC runs): a depth target bound over the EDRAM a 32-bit colour
+  target wrote since takes its words.
+- the console's 8-bit post buffers (`renut_post_process_precision = "Game"`, already in this port's Switch settings;
+  the base's PC default "High" made the copy target R16G16B16A16, which the restore does not take);
+- render/draw.cpp `SsasrAliasedColorWinsLocked`: the copy's draws also write the depth target's stencil, and the depth's
+  write was counted after the colour's, so the depth always looked newer and the restore never ran; a colour target of
+  the draw that is one of the depth's restore candidates is made the newer write (only with the restore on).
+The A/B (wf_off / wf_fix, the same script): the columns gone, the rest of the frame unchanged (out/waterfall_fix.jpg).
+render/surfaces.cpp logs each depth target's restore candidates once (the first 12: EDRAM base, pitch, formats).

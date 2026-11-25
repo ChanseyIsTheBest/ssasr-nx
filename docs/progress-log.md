@@ -73,3 +73,9 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   The freeze caught with the wrapper (XAudio2's converter given a NaN frequency ratio) and guarded
   (ssasr_resample_nan_guard). The emulated Xenos GPU as the reference: the fixed picture matches it
   (out/lighting_compare.jpg); the bright look is the game's own.
+- 12:25-14:10 The user against console footage: the game's gamma ramp on (the 360's display applies it). The user: faint
+  vertical stripes (the waterfall) through the right roof: the bloom source pass's half-res depth is the game's
+  depth-as-colour copy into aliased EDRAM; fixed with the base's EDRAM depth restore (on for this game), the console's
+  8-bit post buffers, and the copy's colour write counted after its stencil write. The first Switch NRO (12:51; nacptool
+  needed the title's "&" kept away from cmd.exe): in Ryujinx the logos, title, profile and the test drive's loading
+  screen, then a GPU stall ("Wait on syncpoint 1 ... took more than 1000ms") at the track load, about 156 s in.
