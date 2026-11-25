@@ -806,6 +806,18 @@ the user; the user closed it. Handheld, CPU 1020 / GPU 460.8 / RAM 1600 MHz (the
   registers), ~4 ms each time it runs (60 % of frames), as in run 4: bound by its fetches and its occupancy.
 - Not a race: seven AI cars, their shadows and effects are not in it; the race is the next run.
 
+**The race (gpu1 run 2, 07:59-08:06, renut_006.log)**: launched from the tile by sys-botbase, the menus by screenshots
+(the Switch's B confirms; PLUS skips the movie and the title): Single Player, Grand Prix, Sonic, Beginner, the Chao
+Cup, race 1 Seaside Hill with 8 racers (as run 4's "seasidehill_easy"); ZR held 200 s (tools/console_drive.py, one shot
+at 30 s: lap 1, 8th, the blind drive leaves the track at times), then HOME, X, A.
+- **GPU: 25.4 ms a frame** over the race's 18 blocks (740 frames); every 10 s window 19.3-30.9 ms (run 4: 61-79,
+  68.9 on average). **The goal (33.3 ms) is met** in every window, at stock clocks, the shipped settings.
+- By group: scene 1280x720 11.0, depth resolves 3.0, SMAA 2.3, 1280x736 2.1, resolves 1.6, 640x360 1.2, shadow maps
+  0.85 (151.8 caster draws a frame: the cars), present 0.7, 320x192 0.7. PS 1A491BCB40E63231 2.84 ms (14.3 draws).
+- uam compiled nothing (1,771 cache hits; 315 pipelines built at once by ssasr_gpu_round_urgent).
+- fps 19-45: in some windows the render thread is now the longer side (08:03:28: render thread 32.5 ms, GPU 30.9;
+  08:04:08: 21.9 / 30.0). The frame rate's next limit is the render thread (the CPU), not the GPU.
+
 ### More items (each its own key, on, with an in-run A/B target for the console)
 
 4. **`ssasr_depth_slice_direct`** (A/B 301; render/draw.cpp): the depth resolves into slices 1 and 2 of the stacked
