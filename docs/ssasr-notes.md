@@ -763,7 +763,8 @@ about 200 stages, the race's heaviest shaders among them, drew generic code from
 - out/dksh3: the same build again with this run's pipeline list, its misses and the emulator SD's cache (with those
   251 compiles) merged.
 
-### rc3 (00:17): `D:\sonic & sega all star racing\builds\2026-11-26_0017_rc3`
+### rc3 (00:17; removed at 01:25, superseded by rc4: `D:\sonic & sega all star racing\builds\2026-11-26_0123_rc4`,
+### the 00:24 NRO md5 435b5c78 with out/dksh4's 35,417 variants and their index)
 
 The 23:54 NRO (md5 48a09a13), out/dksh3's cache (19,336 variants) and its index, the shipped toml. The package
 script first put it in D:\builds (run through the D:\ssasr-nx junction, whose parent is D:\); moved, and the script
