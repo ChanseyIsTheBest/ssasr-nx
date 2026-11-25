@@ -306,3 +306,19 @@ to capture"). The captures before it show the test drive with a white title card
 file opened at them, so not a load); the stop came 9 s after the sixth. hang1 (the same script, 360 s) drove on
 without the cards and without a hang. Every PC run from here goes through `tools/hang_dump.ps1` (run_pc's arguments;
 a 25 s gap in the 10 s reports attaches lldb and writes every thread's backtrace) until one catches it.
+
+**Caught (hang2 at 85 s and hang3 at 45 s, 10:12 and 10:21, both while the Switch shaders were translating on 12+
+cores: the load makes it likely).** One guest thread, F800004C (the game's audio thread: `sub_8236AD28` ->
+`sub_8236BDA0` -> `sub_8236BC28` -> `sub_8238F940` -> `sub_8235D550`), runs for good in `sub_82374AA0`, the game's
+own s16 -> float linear-interpolating resampler of one voice, in its step `frac += rate - trunc(rate); while (frac >=
+1) { frac -= 1; pos++; }`; two of its xmm registers hold 0x7FC00000 (a quiet NaN). `bge` after `fcmpu` is taken for an
+unordered compare on the Xenon too, so the generated code is faithful: a NaN rate or position loops there on the
+console as well, and the question is where this run's NaN comes from. The main thread waits on a guest critical
+section (`sub_82430550` -> `sub_82137478` -> `sub_821263A8`, the audio API's lock, in hang2 from the per-car update
+`sub_825D9B08`). Both stops came as the race intro's surround channels started (the audio census: C, RL, RR from 0 to
+full in that window). The voice object (`sub_8235D550`'s r3): +40 the resampler's state (+52 the fraction, +56 the
+rate, compared with 1.0 for the copy path), +80 the resampler's pointer. Its +56 is written by some 30 functions of the
+audio library (0x82354D50-0x8238E278), so the writer is found at run time: `src/ssasr_resample_diag.cpp`
+(`ssasr_diag_resample_nan`, off by default) wraps the resampler and logs the first entries with a NaN, infinite or
+huge rate or fraction with the object's words. tools/hang_dump.ps1 now also attaches a second time to the threads
+running in renut.exe for their registers and the code at the PC.

@@ -49,6 +49,29 @@ if ($hung) {
        -RedirectStandardError ($out + ".err") -ArgumentList @("-b", "-s", "`"$cmds`"")
   if (-not $l.WaitForExit(240000)) { Stop-Process -Id $l.Id -Force -ErrorAction SilentlyContinue; Write-Output "lldb timed out" }
   Write-Output "backtraces: $out"
+  # ssasr-nx (2026-11-25, hang2): a second attach for the threads running in renut.exe itself (not waiting in the OS):
+  # their registers (the generated code keeps guest registers in host ones: a float loop's value is in an xmm
+  # register), the locals the PDB names, and the code at the PC. This lldb has no Python, so the threads are picked by
+  # their ids from the first attach's list.
+  $busy = @()
+  foreach ($line in [System.IO.File]::ReadLines($out)) {
+    if ($line -match '^\s+\*?\s*thread #\d+: tid = (0x[0-9a-f]+), 0x[0-9a-f]+ renut\.exe') { $busy += $Matches[1] }
+  }
+  if ($busy.Count -gt 0) {
+    $cmds2 = Join-Path $logs "lldb_cmds2.txt"
+    $lines = @("process attach --pid $($p.Id)")
+    foreach ($tid in $busy) {
+      $lines += @("thread select -t $tid", "thread backtrace -c 12", "register read --all", "frame variable",
+                  "disassemble --pc -b -c 40", "frame select 1", "frame variable")
+    }
+    $lines += @("image list -o -f renut.exe", "process detach", "quit")
+    $lines | Set-Content -Encoding ascii $cmds2
+    $out2 = Join-Path $logs "hang_busy_threads.txt"
+    $l2 = Start-Process -FilePath $lldb -PassThru -WindowStyle Minimized -RedirectStandardOutput $out2 `
+          -RedirectStandardError ($out2 + ".err") -ArgumentList @("-b", "-s", "`"$cmds2`"")
+    if (-not $l2.WaitForExit(240000)) { Stop-Process -Id $l2.Id -Force -ErrorAction SilentlyContinue; Write-Output "lldb (busy threads) timed out" }
+    Write-Output ("busy threads ({0}): {1}" -f ($busy -join ' '), $out2)
+  }
 }
 if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Write-Output "stopped pid $($p.Id)" }
 else { Write-Output "exited by itself with code $($p.ExitCode)" }

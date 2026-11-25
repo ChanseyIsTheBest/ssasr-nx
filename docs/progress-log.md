@@ -59,3 +59,9 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   tools/hang_dump.ps1 (lldb backtraces at a gap in the 10 s reports) for every PC run from here.
 - 10:09 Switch shader translation (tools/switch_shaders.ps1) and hang2 (the race script with the audio channel census
   and the PC profiler) at the same time.
+- 10:12 / 10:21 **hang2 and hang3 caught it** (85 s and 45 s in, under the shader step's load): the game's audio thread
+  F800004C spins in its own resampler (sub_82374AA0) on a NaN position step (xmm registers 0x7FC00000); the main
+  thread waits on the audio lock while stopping a voice (sub_82430550). The generated loop is faithful (the Xenon's
+  `bge` is taken for NaN too): the NaN's source is the question. src/ssasr_resample_diag.cpp (off by default) logs
+  the voice object at the first NaN entry; tools/hang_dump.ps1 dumps the busy threads' registers.
+- Audio channel census (hang2 / hang3): menus FL+FR only; from the race intro FL, FR, C, RL, RR (LFE never).

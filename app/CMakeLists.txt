@@ -212,6 +212,8 @@ set(RENUT_SOURCES
     # ssasr-nx (2026-11-25): the title update's data folder mounted as update: (Title Update #2's Resource/patch1.xpac;
     # src/renut_app.h OnConfigurePaths calls it). The base built Katamari, which has no update, without it.
     src/renut_engine/title_update.cpp
+    # ssasr-nx (2026-11-25): the audio-thread hang's diagnostic (ssasr_diag_resample_nan, off by default).
+    src/ssasr_resample_diag.cpp
 	src/renut_engine/FPS.cpp
     # CPU/GPU profiler ported from UnleashedRecomp-NX (see src/profiler/profiler.h).
     src/profiler/profiler.cpp
