@@ -222,10 +222,27 @@ stores. The first diet run (cg13_census1) reached the test drive with every self
 
 ## Media: what the game has (2026-11-25)
 
-- **Audio**: `Resource\Audio\**\*.str`, 16,019 files, 896 MB: every one a RIFF WAVE with an XMA2 fmt chunk (tag 0x166),
-  **mono**, at about 48 kHz (each file's stored rate is a few Hz either side, 47,992-48,008: the encoder's own figure).
-  The base's RIFF XMA path (`.xmo`, culdcept-nx's RXXMAOP1, 48 kHz only) fits them; the installer's `near_hz` must cover
-  +-8 Hz. Banks: `.abc` / `.xml` (fe, TestLib), `AAELists\*.axml`.
+- **Audio**: `Resource\Audio\**\*.str`, 16,019 files, 896 MB: every one a RIFF WAVE with an XMA2 fmt chunk (tag 0x166,
+  little-endian XMA2WAVEFORMATEX, one stream, 32 KB blocks), 15,829 mono and 190 stereo (the music), at about 48 kHz:
+  each file's stored rate is the encoder's own figure (17:00 census: 519 exactly 48,000, 6,182 within 8 Hz, 9,105 within
+  64, 202 within 256, 5 farther; 2 at 44.1 kHz, 4 near 24 kHz; the earlier "+-8" came from a sample). Banks: `.abc` /
+  `.xml` (fe, TestLib), `AAELists\*.axml`. The installer's Opus re-encode (16:50): its RIFF reader knew tag 0x0165 and
+  the big-endian 'XMA2' chunk only, so every file was kept as XMA; fixed in the fork (lib/riffxma.js reads tag 0x0166;
+  game.json "ids" with 16 bits of file for 16,019 files, near_hz 256). The port plays the samples one for one when the
+  sound is declared at the Opus rate, so a 48,062 Hz voice declared as 48,000 keeps the game's own rate.
+  The check (17:00-17:15): test/xmop_node.mjs on the music, the character voices and the English commentary (3,857
+  files: 3,839 as .xmop, 409 MB -> 295 MB; 18 kept: 6 not smaller, 7 with packets too full for the tag, 5 at a rate
+  not taken). tools/make_link_root.py made a game folder of hard links with those stand-ins (no copy). The PC build
+  has no Opus decoder here (it loads libopus-0.dll at run time, none on this PC: "the game's .xmo sounds are silent"),
+  so the check ran on the Switch build in Ryujinx, which links devkitPro's libopus: the emulator SD's game_root junction
+  pointed at the test folder for one run, with an index made by the installer's own lib/vfs_index.js (without it the
+  first start's full scan through Ryujinx's SD took the whole 240 s run), then both put back. emu_xmop2: 6 sounds
+  "from Opus" (the front end's music, a voice, the test drive's music), no "silent" or Opus error. Both runs dumped
+  what each XMA context hands the game (audio_dump_xma_s), and tools/xma_dump_compare.py paired run B's dumps with the
+  PC's run A (the original XMA) by content: the two music pieces in Opus correlation 0.993 and 0.995, sample-aligned
+  (lag 0), 16.5 and 18.3 dB signal to difference at 128 kbit/s; a voice at 32 kbit/s 0.929; the sounds still XMA in
+  both 74-82 dB (the PC's and the Switch's XMA decode the same). The PC A/B (xma_a1 / xma_b1) only showed the missing
+  DLL.
 - **Movies**: `Resource\Movie\{Logos,Gameplay,Credits}.usm` (15, 233, 238 MB), CRI Movie 2.04 / MPV 2.067 (built
   2009-10-05/07; the strings at 0x82098CF9 and 0x8209A349), opened as `game:\Resource\Movie\%s.usm` (0x820E3F88,
   sub_825FE870). The H.265 path needs this game's own Sofdec hooks (sasrt-nx's are for a later CRI release): not done.
@@ -433,8 +450,19 @@ gameContainers opens the packages the player gave and needs those shaders only w
 tools/make_release.py takes this port's records file and its "nro_shaders" (the 8 run-time ones, which
 tools/renut_release_shaders.py --keep builds into the release NRO as a raw package). game.json: LZ4 for the archives,
 the movies and executables as they are, the .str sounds to Opus (near_hz 8: the files' 47,992-48,008 Hz), Title
-Update #2 required, the DLC optional. Not yet: the release NRO, make_release.py's run, the page's own tests
-(test/full_node.mjs, check_zip.py), and a check that the port plays the Opus .xmop of a .str.
+Update #2 required, the DLC optional.
+
+16:20-16:35: the release NRO (app/out/switch-release: BANJO_RENUT_RELEASE_SHADERS on, the 8 run-time shaders built
+in, no PGO or LTO) and make_release.py's release/ (6,745 shaders: 56 in default.xex, 6,689 in 114 records). The page's
+own end-to-end test (test/full_node.mjs, the whole page build in Node on the game, the update and the three DLC
+packages) then failed: the page's DXC rejected 5,964 of the 6,737 shaders ("use of undeclared identifier
+'iPosition1'"). The page's translator (wasm/renut_hlsl) was the template's XenosRecomp, without this port's two
+translator changes (bb672885's POSITION1 interpolator, 6dd5930f's do-while loops). Rebuilt from the port's
+XenosRecomp (wasm/src/translator/build_wasm_translator.sh with BANJO_NX=D:/ssasr-nx, the emsdk 6.0.11 already on the
+PC): 60 sample shaders all made, 44 the native GLSL byte for byte (the rest differ by the page's DXC version, as the
+template says). The build script now writes wasm/renut_hlsl.sources.txt (the sources' SHA-256) and make_release.py
+refuses a release whose translator is not the port's (handoff 12). The page's GLSL optimiser lacks the base's
+"twinsel" pass, which lists two shaders of another game only: no effect here.
 
 ## Partial and black frames in Ryujinx (2026-11-25, 15:00-15:30; under investigation)
 
@@ -468,7 +496,13 @@ translation is in these pictures). The console decides; the PC build is right th
 - Machine copies: switch_hot_bulk.py --merge of emu2's Ryujinx profile added 122 functions to localized_bulk.txt (43 under
   40 instructions, 10 tiny leaves and 4 hooked left out); post_codegen made them (12 shards; it runs only with the code
   generation, so by hand after a list change). PC verify (verify_copies1, 300 s, the race script): 53 of the 122
-  reached and on, 4.33 M calls compared, 0 differences; every self-check 0 differences; no hang.
+  reached and on, 4.33 M calls compared, 0 differences; every self-check 0 differences; no hang. But (seen at 16:40):
+  from its first capture (30 s) to its end the verify run showed one screen, the menu background with three lines of
+  text drawn as empty boxes, at 120 fps, while the shipped build at the same point of the same script shows the title
+  and then drives the test drive (stereo1, right after). So the 0 differences cover start-up and that screen, not
+  gameplay; the verify settings (the guard running every hooked call twice, every self-check on) put the game somewhere
+  the shipped build never goes. Its cause is open; the copies' gameplay check is the Ryujinx run with them in place
+  (emu_rc1: the test drive, no fault) and, in the end, the console.
 - The Switch build in Ryujinx (emu_rc1, 300 s, all of today's settings and the 122 copies in place): the resampler guard
   acted 25 times (the PC: 1-2 a run), the rate 0xFFC00000, five to seven voices at the same moment each time: one value
   all the 3D voices share goes NaN (the listener's velocity in the Doppler factor, a zero time step, ...). The guard

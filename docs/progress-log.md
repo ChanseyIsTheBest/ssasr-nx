@@ -87,3 +87,16 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   Metal Sonic pack's LIVE package), the 8 run-time ones in the NRO; game.json.
 - 15:30-16:00 The 122 machine copies verified on the PC (0 differences); SMAA's composite set; the game ignores the
   stereo speaker setting. The Switch NRO with all of it building.
+- 16:00-16:25 The console package rc1 (builds/2026-11-25_1619_rc1); the release NRO (installer shaders built in) and
+  the installer's release/ files (make_release.py).
+- 16:25-16:50 The installer's end-to-end test (test/full_node.mjs) failed: the page's translator was the template's,
+  without this port's XenosRecomp changes (5,964 of 6,737 shaders rejected by the page's DXC). Rebuilt from the port's
+  XenosRecomp; make_release.py now refuses a translator that is not the port's (handoff 12). The installer's Opus
+  re-encode kept every .str as XMA: its RIFF reader did not know this game's 'fmt ' 0x0166 header (fixed, handoff 13;
+  game.json sound ids and near_hz 256). The verify run of 15:45 sat on one screen with unreadable text from 30 s (the
+  shipped build drives the test drive at the same point): its 0 differences cover start-up and that screen only.
+- 16:50-17:20 The installer end to end, passed: test/full_node.mjs (6,737 shaders made, 4,376 the native GLSL byte for
+  byte; a 4.66 GB zip, deleted after the check) and test/check_zip.py (every CRC, every game file, the update, the GLSL
+  package the reference one: OK); release files committed in the fork (75b19ed). The Opus sounds checked on the Switch
+  build in Ryujinx (emu_xmop2, a hard-link game folder): the music and voices play from Opus, aligned with the XMA to
+  the sample. The early toml read of banjo_code_blocks looked for katamari.toml (the base's name): fixed, rebuilding.
