@@ -39,7 +39,17 @@ Copy-Item (Join-Path $dist "renut.toml") (Join-Path $sd $(if ($builtin) { "ssasr
 Copy-Item (Join-Path $dist "renut.toml"), (Join-Path $dist "renut_play.toml"), (Join-Path $dist "renut_ab.toml") (Join-Path $sd "configs")
 Copy-Item (Join-Path $dist "configs\*.toml") (Join-Path $sd "configs")
 $cachePath = Join-Path $root $Cache
-if (Test-Path $cachePath) { Copy-Item $cachePath (Join-Path $sd "deko3d_shaders.bin") } else { Write-Warning "no DKSH cache at $cachePath" }
+if (Test-Path $cachePath) {
+    Copy-Item $cachePath (Join-Path $sd "deko3d_shaders.bin")
+    # ssasr-nx (2026-11-26): the cache's index beside it (tools/deko3d_cache_index.py, as the console writes it), so the
+    # first start reads the index instead of walking the whole cache on the SD card; made here when the cache has none.
+    $idx = "$cachePath.idx"
+    if (-not (Test-Path $idx) -or (Get-Item $idx).LastWriteTime -lt (Get-Item $cachePath).LastWriteTime) {
+        & python (Join-Path $root "tools\deko3d_cache_index.py") $cachePath
+        if ($LASTEXITCODE -ne 0) { throw "deko3d_cache_index.py failed for $cachePath" }
+    }
+    Copy-Item $idx (Join-Path $sd "deko3d_shaders.bin.idx")
+} else { Write-Warning "no DKSH cache at $cachePath" }
 function Copy-UserFiles([string]$From, [string]$To, [string]$Placeholder, [string]$Text) {
     if ($From) {
         $need = ((Get-ChildItem $From -Recurse -File | Measure-Object -Sum Length).Sum + 1GB) / 1GB

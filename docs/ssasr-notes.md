@@ -746,3 +746,19 @@ The logs were read over sys-ftpd into `out/console_runs/rc2_1/` (not committed) 
    (terrain) pipelines do, instead of behind the 10 % share's rests. Not for the list's boot prebuild. The deko3d 10 s
    line counts them. For tracks and racers no list has recorded yet: the draws still take the generic pipeline until
    then, but for seconds, not half an hour. NRO 23:54 (app/out/switch, md5 48a09a13).
+
+The console's own counters over run 4 (its 10 s deko3d lines, cumulative): 534 stages given the generic variant, 335
+swapped in after a background cache read, **2** compiled in the background in the whole race (93 s of rests), so
+about 200 stages, the race's heaviest shaders among them, drew generic code from the start line to the podium.
+
+### Checked in Ryujinx (emu_gpu1, 2026-11-26 00:00-00:08: the new NRO and out/dksh2's cache, the race script)
+
+- Not a timing (the emulator's speed says nothing): which variants the race's draws got. With
+  `banjo_deko3d_log_misses` (out/emu_race_misses.toml), 208 variants missed the cache, none of them a race variant of
+  the profile's top 25 pixel shaders but PS 073639875A1BFB3A's (one of the three with no recorded key; the prebuild
+  compiled it). The misses are output-trim-only pixel variants (`901 65520`) and vertex shader variants.
+- `ssasr_gpu_round_urgent` built 358 pipelines' variants at once (251 compiles, all added to the SD's cache); background
+  compiles 3.
+- The race renders right (captures at 15 s steps: shadows, track, HUD, lap 2 by 340 s).
+- out/dksh3: the same build again with this run's pipeline list, its misses and the emulator SD's cache (with those
+  251 compiles) merged.
