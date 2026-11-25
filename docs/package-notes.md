@@ -25,6 +25,9 @@ What was checked, and how
 - The movies: with your own extracted files (this package's way) the game's USMs play through CRI's own MPEG decoder,
   as before. The web installer can make them H.265 instead (NAME.usm.hevc: 509 -> 194 MB), which this NRO shows on the
   console's video hardware; that path ran in Ryujinx (software H.265 there) with the right picture, not yet on a console.
+  To try it with this package: on the PC, `python -P tools\hevc_usm_pack.py <game>\Resource\Movie\Logos.usm
+  Logos.usm.hevc` (ffmpeg with libx265; the same for Gameplay.usm and Credits.usm), then put each NAME.usm.hevc beside
+  its NAME.usm in game_root\Resource\Movie\ on the SD (the .hevc is read first; delete the .hevc to go back).
 - No timing was compared between emulator runs (the console decides performance).
 
 The machine copies' check
