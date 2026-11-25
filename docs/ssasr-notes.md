@@ -664,3 +664,8 @@ ones (the race in Ryujinx goes another menu path).
   vtable (slot 6 copies three words under a lock, slot 25 is a destructor). Next: find the routine that queues type-2
   commands (it writes +8 = 2 and the float at +24) and hook it to log the game thread's guest back chain when the float
   is NaN; that names the game's pitch code.
+- The type-2 command is a generic "set the effect's parameters" record (sub_8236C938's type-2 path: target at +16, size
+  at +20, the parameter bytes from +24, passed on as a pointer), so its poster copies bytes rather than storing a float:
+  no function in the audio code stores a literal 2 at +8 and a float at +24 of one record (scratch search, 22:50). Next
+  time: a dynamic trace on the game thread (a breakpoint on the queue's writer, found from the ring buffer the
+  applier reads), or the game's own engine-pitch code from the sound bank names. The guard stays meanwhile.
