@@ -670,7 +670,7 @@ ones (the race in Ryujinx goes another menu path).
   time: a dynamic trace on the game thread (a breakpoint on the queue's writer, found from the ring buffer the
   applier reads), or the game's own engine-pitch code from the sound bank names. The guard stays meanwhile.
 
-## The console's GPU breakdown (2026-11-25, 23:06-23:13, rc2 on the console, handheld; the user: "sysftpd my sd card
+## The console's GPU breakdown (2026-11-25, 23:10-23:13, rc2 on the console, handheld; the user: "sysftpd my sd card
 ## and give me a gpu performance breakdown")
 
 The logs were read over sys-ftpd into `out/console_runs/rc2_1/` (not committed) and summed by
@@ -678,13 +678,11 @@ The logs were read over sys-ftpd into `out/console_runs/rc2_1/` (not committed) 
 
 - The setup: handheld mode, 1280x720 swapchain and 3D at 1280x720 (1x), dynamic resolution off (its default in both
   modes). GPU 460.8 MHz, memory 1600 MHz, CPU 1020 MHz all through run 4; SoC 35-38 C, so no throttling.
-- GPU-bound in the race: the GPU's time a frame equals the frame time (run 4: 61-79 ms GPU at 12.9-16.9 fps), while the
-  render thread is busy 9-17 ms a frame and the CPU total is about 100 % of 400 %. The front end runs at 58-59 fps with
-  the GPU at 3.6-9 ms.
-- Two Seaside Hill races, the same shaders: run 1 (23:08:10-23:08:59) at 25-31 ms GPU (32-39 fps); run 4
-  (23:11:16-23:12:30) at 61-79 ms (13-17 fps). The heaviest shader cost 0.30 ms a draw in run 1 and 1.0 ms in run 4,
-  with the same shadow-map draws (108 a frame). The logs do not say why (run 1's clocks were not logged; the race mode,
-  the camera or the number of racers may differ). Open.
+- Only run 4 counts (the user: "just focus on the 1020/460/1600 run"): the CPU at 1020 MHz, the GPU at 460.8 MHz, the
+  memory at 1600 MHz. Its Seaside Hill race and podium, 23:11:16-23:12:30.
+- GPU-bound in the race: the GPU's time a frame equals the frame time (61-79 ms GPU at 12.9-16.9 fps), while the
+  render thread is busy 9-17 ms a frame and the CPU total is about 100 % of 400 %. The front end runs at 52-58 fps with
+  the GPU at 9-12 ms.
 - Run 4's blocks at or above 50 ms (129 frames, 68.9 ms a frame on average):
 
   | ms a frame | share | what |
