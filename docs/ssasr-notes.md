@@ -359,3 +359,20 @@ behaviour): a resolve into slice N > 0 is drawn into a 2D scratch of the destina
 are not kept; the shadow compare reads the float; deko3d's depth hand-over already excludes stacked destinations).
 Not changed: the game's own display gamma ramp (`banjo_renut_game_gamma`, off in the base) would darken the midtones as
 the 360's display does; turning it on changes the picture, so it is the user's decision (to be measured on this game).
+
+**Checked against the emulated GPU (12:15, the user: "check emulated render as a reference").** `--banjo_renderer=emulated
+--gpu_plugin=xenos --banjo_noncpu_enhancements=false --gpu_backend=vulkan --vulkan_device=1` (katamari-notes' recipe; the
+gpu_plugin key is needed too) draws the game through the SDK's emulated Xenos (slow: one capture behind). The race intro
+side by side (out/lighting_compare.jpg: before / fixed / fixed with the game's gamma / emulated): before the fix the stands
+under the roofs were lit; with all three cascades they are shadowed as on the emulated GPU. Brightness of the same view
+(mean RGB, share of pixels at 250+): Renut 122/131/138, 30 %; emulated 128/135/142, 34 %; Renut with the game's ramp
+111/120/128, 30 %. So the very bright, saturated look is the game's own; the game's ramp (0 -> 0, 64 -> 193, 128 -> 462,
+255 -> 1023 of 1024: about x^1.2) darkens below the emulated GPU's picture, which does not apply it either: left off
+(the user's decision).
+
+**The freeze guarded (build 8, 12:05).** light1 caught it with the wrapper: XAudio2's sample-rate converter entered with
+rate 0x7FC00000; the object's words +0x58..+0x64 = 1.0, 1/1024, 2.0, NaN (current, minimum `XAUDIO2_MIN_FREQ_RATIO`,
+maximum, requested frequency ratio): the game set a NaN frequency ratio on a voice (XAudio2 clamps with compares, which
+pass a NaN). `ssasr_resample_nan_guard` (on) gives the converter 1.0 for a NaN / infinite / huge rate and 0 for such a
+position: light3 and light4 (2 and 1 guard actions, two voices at the same moment) ran through. The NaN's origin in the
+game (its pitch or Doppler maths) is still to be found; the RR6 session was asked whether another port saw it.

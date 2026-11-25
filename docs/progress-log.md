@@ -65,3 +65,11 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   `bge` is taken for NaN too): the NaN's source is the question. src/ssasr_resample_diag.cpp (off by default) logs
   the voice object at the first NaN entry; tools/hang_dump.ps1 dumps the busy threads' registers.
 - Audio channel census (hang2 / hang3): menus FL+FR only; from the race intro FL, FR, C, RL, RR (LFE never).
+- 11:05-11:25 After a crash of this session's process: five orphaned uam.exe (45 GB of commit) found and stopped; 12
+  shaders time out in uam (the switch(pc) ones); XenosRecomp structures do-while loops now (they compile in seconds).
+  PC build 6 (the NaN wrapper) in 2 min: the shader-cache trigger fix holds.
+- 11:25-12:15 The user: "lighting and shaders are a bit skewed up". The draw log: the three shadow cascades are depth
+  resolves into slices 0-2 of one stacked texture, and Renut drew slice 0 only. Fixed (ssasr_renut_depth_slices).
+  The freeze caught with the wrapper (XAudio2's converter given a NaN frequency ratio) and guarded
+  (ssasr_resample_nan_guard). The emulated Xenos GPU as the reference: the fixed picture matches it
+  (out/lighting_compare.jpg); the bright look is the game's own.
