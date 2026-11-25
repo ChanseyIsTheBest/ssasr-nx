@@ -639,3 +639,19 @@ compared (the aarch64-compiled copy against the aarch64-compiled original, regis
 differences (1 differed once and not when repeated); the game kept to its script to the end (362 s). With the PC's
 128 M calls through a race this covers both compilers; the 71 copies neither run reached are the race-only and rare
 ones (the race in Ryujinx goes another menu path).
+
+## The NaN pitch: what is known (2026-11-25, 22:00; the guard stays)
+
+- The converter (XAPO SRC, vtable 0x820017E8; constructor sub_8213DB48, reset sub_8213DA68) keeps its ratio fields at
+  +88 (in use, 1.0 at reset), +92 (minimum 1/1024), +96 (maximum 2.0) and +100 (the requested ratio: the NaN; its
+  resampler state is the object + 40, so the requested ratio is state + 60). sub_8213A5C8 clamps +100 to [+92, +96]
+  with fcmpu / bge / ble, which a NaN passes on the Xenon too: the NaN is made upstream (the game's pitch or Doppler),
+  not by the converter. The 360 never hangs there, so upstream the 360 never makes it: a float result the recompiled
+  code gets differently (the first hit of a run comes as the test drive places the car on the track, 88 s in; bursts
+  of 3-7 voices at once, so a value several voices share, such as the listener's).
+- tools/find_float_const.py (functions loading a given float constant) found the converter's functions;
+  the source voice's 28-entry vtable at 0x82049C90 is this-adjusting thunks into a second layer, not followed yet.
+- tools/nan_watch.ps1 (lldb, a hardware write watchpoint that stops on a NaN written to a guest float): the voices'
+  addresses change from run to run (nanw1: none of race1's), and a watchpoint on a busy word slows the game to a
+  crawl. Next: take the address from the run's own first guard line and watch that voice's +60 (the same voices take
+  NaN again within seconds), or hook the game's own pitch setter once found.
