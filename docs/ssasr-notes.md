@@ -435,3 +435,19 @@ tools/renut_release_shaders.py --keep builds into the release NRO as a raw packa
 the movies and executables as they are, the .str sounds to Opus (near_hz 8: the files' 47,992-48,008 Hz), Title
 Update #2 required, the DLC optional. Not yet: the release NRO, make_release.py's run, the page's own tests
 (test/full_node.mjs, check_zip.py), and a check that the port plays the Opus .xmop of a .str.
+
+## Partial and black frames in Ryujinx (2026-11-25, 15:00-15:30; under investigation)
+
+With the DKSH cache the Switch build no longer stalls (rdc_emu1: a capture every 15 s through the test drive), but
+many frames are drawn only in a diagonal half or a corner, or are black under the HUD; the PC never shows it.
+- RenderDoc in Ryujinx (tools/run_ryujinx_rdc.ps1, rdc_emu1 at 140 / 175 / 210 s; tools/rdc_run.ps1 needed its
+  script path quoted: the "&" folder's spaces split it): the scene pass is right; the composite and the full-screen
+  copies after it lose parts (a black corner, a quarter, scene fragments in random triangles in the 1280x720 BGRA
+  scan-out target), every one of them a 3-vertex draw that a geometry shader expands (rect lists) or Renut's own draw
+  resolves (banjo_deko3d_draw_resolves).
+- Ryujinx logs 74 "Shader translator: Failed to find storage buffer for global memory operation Load" at the first
+  shader batch in every run of this port; ilomilo-nx's runs (the same base) have none. A load it cannot place reads 0.
+- A/B runs (the same NRO and cache): banjo_deko3d_async_variants = false: no change (not the provisional pipelines);
+  banjo_deko3d_draw_resolves = false: most frames right (the race intro, the test drive), one diagonal frame left.
+Open: which shaders Ryujinx fails to translate, and whether any of it happens on the console (the emulator's own
+translation is in these pictures). The console decides; the PC build is right throughout.
