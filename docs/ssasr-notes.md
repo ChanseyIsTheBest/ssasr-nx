@@ -404,3 +404,34 @@ bloom chain it showed as the columns. Three parts:
   the draw that is one of the depth's restore candidates is made the newer write (only with the restore on).
 The A/B (wf_off / wf_fix, the same script): the columns gone, the rest of the frame unchanged (out/waterfall_fix.jpg).
 render/surfaces.cpp logs each depth target's restore candidates once (the first 12: EDRAM base, pitch, formats).
+
+## The Switch's first runs and the shader cache (2026-11-25)
+
+- emu1 (12:57, the verify toml): the logos, the title, a new profile, the test drive's loading screen; the log and the
+  captures stop at 156 s with Ryujinx's "Wait on syncpoint 1 ... took more than 1000ms". emu2 (14:13, the shipped
+  toml, the stall watchdog at 5 s): the same load took 61-269 s with no frame, then the test drive ran. The watchdog's
+  dumps (tools/switch-cpu-profile.py with devkitA64's nm on the PATH): one thread in Mesa's GLSL compiler
+  (ir_copy_propagation...: uam compiling shader variants on the device, through Ryujinx's ARM emulation), the main
+  thread in QueueFrame. Not a deadlock: first-time variant compiles.
+- The DKSH cache (tools/deko3d_variant_cache.py --generic --list <SD pipeline_list.bin> --runtime-log <emu2 log> --merge
+  <SD deko3d_shaders.bin>): 2,085 pipelines and every shader's generic variant, 13,969 stage variants, about 50 min of 10
+  cores (out/dksh1/deko3d_shaders.bin; the package's deko3d_shaders.bin).
+- emu2's captures: the title, the loading screen and the test drive drawn; a white transition card with two diagonal
+  black lines (the PC draws none: a quad's diagonal seam on deko3d, to look at with RenderDoc in Ryujinx).
+
+## The installer's shaders: the disc, the update, the DLC (2026-11-25, the user: "figure out how to extract the shaders
+out of the update and the dlc")
+
+tools/ssasr_shader_records.py classes the build's 6,745 shaders by where their containers are: 56 in default.xex's
+image with the update applied; 5,924 in the disc's files (101 records: 93 raw, 8 zlib; 177 MB to read); none only in
+the title update (patch1.xpac's containers are all on the disc or in the image); 757 only in the Metal Sonic pack's
+dlc0.xpac (13 raw records, 27.5 MB; the pre-order and unlock packs hold only .edat flags); 8 compiled by the game at
+run time through D3DX (in no file). Katamari's DLC held no shaders, so its installer had no DLC path; the template
+reads LIVE packages already (lib/stfs.js). The fork (D:\sonic & sega all star racing\ssasr-nx-installer, from the
+template's 9e4184d): records with "source": "dlc" name a file inside a package (offsets in that file); lib/sources.js
+gameContainers opens the packages the player gave and needs those shaders only when a package holds the file;
+tools/make_release.py takes this port's records file and its "nro_shaders" (the 8 run-time ones, which
+tools/renut_release_shaders.py --keep builds into the release NRO as a raw package). game.json: LZ4 for the archives,
+the movies and executables as they are, the .str sounds to Opus (near_hz 8: the files' 47,992-48,008 Hz), Title
+Update #2 required, the DLC optional. Not yet: the release NRO, make_release.py's run, the page's own tests
+(test/full_node.mjs, check_zip.py), and a check that the port plays the Opus .xmop of a .str.
