@@ -100,3 +100,12 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   package the reference one: OK); release files committed in the fork (75b19ed). The Opus sounds checked on the Switch
   build in Ryujinx (emu_xmop2, a hard-link game folder): the music and voices play from Opus, aligned with the XMA to
   the sample. The early toml read of banjo_code_blocks looked for katamari.toml (the base's name): fixed, rebuilding.
+- 17:20-17:50 A full race on the PC (race1: Grand Prix, Chao Cup race 1, lap 2 of 3; the picture right; the log keys
+  agree; the resampler guard 28 times). The rebuilt NRO in Ryujinx (emu_race1, 600 s): starts and runs, but the blind
+  script took the SEGA Shop's path there (the emulator's save differs), so no race. The user: "we only have 122
+  machine copies? ... all should be machined if possible": the three profiles of the last two builds sampled about 500
+  game functions; 191 added (313 copies); 145 small and 27 tiny stay generated (the base's console measurement: +188 %
+  as copies), 12 cannot be copied (their own hooks, a refused form). post_codegen made them (12 shards); PC build.
+- The white title card seen during test drives (cg13_census1, hang1 at 106 s, emu_race1 at 168 s) is the same frame in
+  both renderers (Vulkan on the PC, deko3d in Ryujinx): the game's own logo wipe, most likely its reset transition;
+  to compare with console footage.

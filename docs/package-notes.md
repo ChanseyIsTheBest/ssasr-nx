@@ -3,7 +3,8 @@ ssasr-nx package notes (Sonic & SEGA All-Stars Racing, Switch) - 2026-11-25
 
 What this package is
 --------------------
-The everyday Switch build (app\out\switch: every game shader built in, the 122 machine copies in place, no PGO, no
+The everyday Switch build (app\out\switch: every game shader built in, the 313 machine copies in place: every
+function three emulator profiles sampled that the copy tool takes and that is not under 40 instructions; no PGO, no
 LTO) with this port's settings compiled in, the prebuilt shader cache (deko3d_shaders.bin, 13,969 variants), its ELF
 and the source snapshot. Copy COPY_TO_SD_switch_ssasr-nx\ to sdmc:/switch/ssasr-nx/ and add your own files: the
 extracted disc in game_root\ with Title Update #2's default.xexp beside default.xex, the update's Resource\patch1.xpac
@@ -11,10 +12,11 @@ in update\Resource\, and the DLC packages (optional) in dlc\. README.txt has the
 
 What was checked, and how
 -------------------------
-- PC (the same code, Renut on Vulkan): the logos, the title, the front end, a new profile, the race intro and the
-  test drive; every self-check 0 differences (the PC verify run: the 122 copies compared over 4.33 M calls, 0
-  differences); the picture side by side with the SDK's emulated Xenos GPU and the user's console footage (the shadow
-  cascades, the game's gamma ramp, the waterfall glow behind the roofs fixed).
+- PC (the same code, Renut on Vulkan): the logos, the title, the front end, a new profile, the test drive, and a full
+  Grand Prix race (race1: Chao Cup race 1, Seaside Hill, 8 racers, lap 2 of 3 reached; the script drives blind, so
+  the race's end was not reached); the picture side by side with the SDK's emulated Xenos GPU and the user's console
+  footage (the shadow cascades, the game's gamma ramp, the waterfall glow behind the roofs fixed). The machine
+  copies: see "The machine copies' check" below.
 - Ryujinx (this build, the shipped settings, with the shader cache): the logos, the title, the front end, the loading
   screens and the test drive run without a freeze. Many frames there are drawn only in part (a diagonal half, a
   corner, black under the HUD); the PC never shows it, and Ryujinx fails 74 global-memory loads in its translation
@@ -29,12 +31,16 @@ What to test first on the console (in this order)
 2. The front end and a new profile, then the test drive (the game offers it on a new profile): is the picture whole
    (not cut diagonally or black under the HUD)? If it is cut, configs\: copy renut.toml over ssasr.toml with
    `banjo_deko3d_draw_resolves = false` added (Ryujinx drew most frames right that way) and compare.
-3. A full race (not tried anywhere yet): the stands' roof shadows, the waterfalls, the HUD, the end of the race.
+3. A full race (the PC has run one; play one to the end): the stands' roof shadows, the waterfalls, the HUD, the
+   results screen.
 4. Audio: the engine and the 3D sounds. ssasr_resample_nan_guard catches a NaN frequency ratio the game sets on a
-   voice (25 times in a 300 s Ryujinx run, a burst of voices at once); each catch is logged
+   voice (28 times in one PC race, 25 in a 300 s Ryujinx run, bursts of voices at once); each catch is logged
    ("[ssasr] resampler guard") in logs\rex\ when the log is on.
 5. If it freezes: the stall watchdog (banjo_stall_watch_seconds, renut.toml) writes every thread's stack to
    logs\rex\banjo_profiler.log; tools\switch-cpu-profile.py --elf ssasr-nx.elf names them.
+6. If it fails at the very start (before the logos): `banjo_code_blocks = false` in ssasr.toml turns off the 2 MB code
+   blocks, the one start-up step no emulator runs. Before this package that key was read from katamari.toml (the
+   base's name) and did nothing here.
 
 Turning on a console profile
 ----------------------------
@@ -52,3 +58,14 @@ Decisions left to you
 - The game ignores the stereo speaker setting (it always mixes five channels): a stereo mix would need patching
   (worth it only if audio is near the top of a console CPU profile).
 - PGO + LTO: not built (only on your word).
+- The web installer (D:\sonic & sega all star racing\ssasr-nx-installer, committed, not pushed): whether to publish it,
+  and whether its Opus re-encode of the sounds stays on by default (the template's default; lossy, saves about 28 % of
+  the sounds, about 250 MB of 896 MB).
+
+The web installer
+-----------------
+The fork makes this package from the player's own disc, Title Update #2 and DLC in their browser, with the shaders
+from the game's files (and the 8 run-time ones in its release NRO). Tested end to end in Node (test/full_node.mjs:
+6,737 shaders made, a 4.66 GB zip; test/check_zip.py: every file right) and its release files checked as committed
+(test/check_release.py). To try it locally: `python serve.py 8193 .` in that folder, then http://127.0.0.1:8193/ in
+Chrome or Edge.

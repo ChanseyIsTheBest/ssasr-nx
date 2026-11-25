@@ -321,7 +321,9 @@ the one to read first if a console run shows a car or camera fault the PC does n
 thread's lines all stopped at 10:00:28; the SDL audio thread and the capture thread went on (silence, "no game image
 to capture"). The captures before it show the test drive with a white title card every 30 s (106, 136 ... 257 s; no
 file opened at them, so not a load); the stop came 9 s after the sixth. hang1 (the same script, 360 s) drove on
-without the cards and without a hang. Every PC run from here goes through `tools/hang_dump.ps1` (run_pc's arguments;
+without a hang (and showed the card once, at 106 s: corrected 17:50). The card is the same frame in both renderers
+(Vulkan on the PC; deko3d in Ryujinx, emu_race1 at 168 s), so it is the game's own logo wipe (most likely its reset
+transition when the blind-driven car leaves the track), not a rendering fault; to compare with console footage. Every PC run from here goes through `tools/hang_dump.ps1` (run_pc's arguments;
 a 25 s gap in the 10 s reports attaches lldb and writes every thread's backtrace) until one catches it.
 
 **Caught (hang2 at 85 s and hang3 at 45 s, 10:12 and 10:21, both while the Switch shaders were translating on 12+
@@ -525,3 +527,44 @@ end was not reached.
   so the guard matters in every race. Its hits do not line up with the clock's cut-out gaps (emu_rc1: the bursts fall
   between them), so a zero time step from the clock is not the cause; a car's own velocity term (a respawn's jump, a
   Doppler factor past the speed of sound) is the next thing to read.
+
+## The machine copies: 122 -> 313 (2026-11-25, 17:40; the user: "we only have 122 machine copies? ... all should be
+machined if possible")
+
+The 122 came from one Ryujinx profile (emu2: the front end and the test drive). switch_hot_bulk.py --merge now takes
+the three profiles of the rc1 build and the 17:15 build (emu_rc1, emu_xmop2: the front end, the test drive; emu_race1:
+the front end, the test drive and the SEGA Shop's menus; each with the ELF of the NRO that wrote it, --min-samples 1).
+Between them they sampled about 500 game functions: the 122 already copied, and 375 still generated code, of which
+**191 are added** (313 copies in all) and 184 stay generated:
+- 145 under 40 guest instructions (the base's rule, port 78: in sasrt-nx's console races its copies of functions that
+  small cost +188 % against the generated code, because callers can no longer inline them and every call hands the
+  registers over; a copy in place has the same two costs) and 27 tiny leaves (12 instructions or fewer, no calls: the
+  generator already inlines them into their callers). `--min-instructions 0 --tiny 0` would take them too: the
+  user's call, against the base's console measurement;
+- 11 that an app or SDK source hooks itself (they are natives already) and 1 the copy tool refuses (a form it cannot
+  copy: REX_MM_STORE_U32_C).
+The profiles sample where the time is spent (the leaf), so a function that never showed in a sample is not hot enough
+to gain from a copy. A console profile of real races (configs/renut_profile.toml) will add the race's own functions:
+the emulator run with the race script took a different menu path (the SEGA Shop) and never reached a race.
+
+## Why the guard runs never left the autosave notice (2026-11-25, 18:00-18:20)
+
+verify_copies1 (15:45) and verify_race1 (18:00, the guard alone: banjo_hot_guard_calls=4000, period 1, every call of
+every copy compared) both sat from 15-30 s on the autosave notice with its text drawn as empty boxes, at 120-650 fps,
+for the whole run; the same build unguarded (race1) and with the bulk copies off (guard_nobulk) starts normally.
+tools/guard_bisect.py (short guarded runs, half the copies off by their own keys, the captures compared with the broken
+screen) found one copy: **sub_8237BE40**, the game's reverb (1,476 instructions of delay lines on the audio thread, the
+hottest function of every profile). Guarded on every call it runs four times and logs every delay-line store: 1,462
+calls in 25 s (gb_8a), about a third of real time, so the audio thread falls behind and the game's main loop waits on
+it at that screen (its font not yet up: the boxes). Not a fault of the copy: unguarded, and under the default guard
+(64 calls, then 1 in 4,096), the game runs (race1). So a gameplay check guards every call of the other 312 copies
+(sub_8237BE40=false) and checks the reverb with a lighter guard.
+
+**The gameplay check (verify_race2, 18:13, 450 s, the race script):** the guard on every call of the other 312 copies
+(banjo_hot_guard_calls=4000, period 1, banjo_cpu_native_sub_8237BE40=false): through the front end, the test drive,
+the menus and the race: 309 of the 313 copies reached, 128,385,139 calls compared, 0 differences (20 differed once and
+not when repeated: another thread changing the inputs between the guard's runs), 34.2 M not comparable (they stop at a
+call outside the copy; 148 of them with different stores before the stop: counted only, as the base documents). The
+reverb's copy: its 1,462 guarded calls in gb_8a, 0 differences, and it runs unguarded in every normal run (race1).
+(The 18:20 look at the start line's whale splash: the user confirmed the waterfall is right as fixed at 14:00; the
+frame that looked wrong was hang1's, from before the fix.)
