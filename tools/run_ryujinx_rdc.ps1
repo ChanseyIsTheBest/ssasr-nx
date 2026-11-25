@@ -10,15 +10,24 @@ $root = Split-Path -Parent $PSScriptRoot
 # renut-ultimate (2026-11-13): the RenderDoc folder from RENDERDOC_DIR, else banjo-nx's copy.
 $rdcDir = if ($env:RENDERDOC_DIR) { $env:RENDERDOC_DIR } else { "D:\Banjo kazooie port\tools\RenderDoc_1.46_64" }
 $ryu = "D:\New folder\Ryubing-src\ryubing\build\Ryujinx.exe"
-$data = "D:\New folder\ryu-data\katamari"
-$sd = Join-Path $data "sdcard\switch\katamari-nx"
-$nro = Join-Path $sd "katamari-nx.nro"
+# ssasr-nx (2026-11-25): this port's data folder, SD folder and NRO (app\out\switch's, copied in as run_ryujinx.ps1 does),
+# and the SD's own ssasr.toml put back after the run (the request: restore the emulator SD's toml after each run).
+$data = "D:\New folder\ryu-data\ssasr"
+$sd = Join-Path $data "sdcard\switch\ssasr-nx"
+$nro = Join-Path $sd "ssasr-nx.nro"
 $out = Join-Path $root "out\emu_runs\$Name"
 if (Get-Process -Name Ryujinx -ErrorAction SilentlyContinue) { Write-Output "a Ryujinx is running (another port's?): not starting"; exit 2 }
 $os = Get-CimInstance Win32_OperatingSystem
 $freeCommit = $os.FreeVirtualMemory / 1MB
 if ($freeCommit -lt $MinCommitGB) { Write-Output ("free commit memory {0:N1} GB < {1} GB: not starting" -f $freeCommit, $MinCommitGB); exit 3 }
-if ($Toml) { Copy-Item $Toml (Join-Path $sd "katamari.toml") -Force }
+$built = Join-Path $root "app\out\switch\renut.nro"
+if (Test-Path $built) { Copy-Item $built $nro -Force }
+$sdToml = Join-Path $sd "ssasr.toml"
+$savedToml = Join-Path $root "out\emu_sd_toml_saved_rdc.toml"
+if ($Toml) {
+    if (Test-Path $sdToml) { Copy-Item $sdToml $savedToml -Force } else { Remove-Item $savedToml -ErrorAction SilentlyContinue }
+    Copy-Item $Toml $sdToml -Force
+}
 New-Item -ItemType Directory -Force $out | Out-Null
 $logs = Join-Path $sd "logs"
 if (Test-Path $logs) { Remove-Item -Recurse -Force $logs }
@@ -41,6 +50,10 @@ while ((Get-Date) -lt $deadline -and -not $p.HasExited) { Start-Sleep -Seconds 2
 if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Write-Output "stopped Ryujinx pid $($p.Id) after $Seconds s" }
 Start-Sleep -Seconds 3
 if (-not $q.HasExited) { Stop-Process -Id $q.Id -Force; Write-Output "stopped qrenderdoc pid $($q.Id)" }
+if ($Toml) {
+    if (Test-Path $savedToml) { Copy-Item $savedToml $sdToml -Force } else { Remove-Item $sdToml -ErrorAction SilentlyContinue }
+    Write-Output "the SD's toml put back"
+}
 if (Test-Path $logs) { Copy-Item -Recurse $logs (Join-Path $out "logs") -Force }
 $caps = Join-Path $sd "capturas"
 if (Test-Path $caps) { Get-ChildItem $caps -Filter *.png | Move-Item -Destination $out -Force -ErrorAction SilentlyContinue }
