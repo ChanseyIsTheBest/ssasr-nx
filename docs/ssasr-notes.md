@@ -24,10 +24,11 @@ the worked example). GPL-3.0 where the sources are. Game data is never committed
 | DLC | the three packages extracted into `D:\sonic & sega all star racing\dlc\{metal_sonic,preorder,unlock}`; the packages themselves are what the base reads in place from `dlc\` (port 265) | the request |
 | Port folder | `D:\sonic & sega all star racing\ssasr-nx`, git, local commits only (the user's GitHub noreply address) | the request |
 | Build path | the junction `D:\ssasr-nx` (to the port folder): every build is started from it | the folder's name has an "&", which cmd and .bat files read as a command separator; CMake keeps the path it was configured with, so the whole build tree sees no "&" |
+| Build path | everything (builds, tools/codegen.ps1, post_codegen) run through the junction `D:\ssasr-nx`; after a change to a codegen input (renut_config.toml, renut_funcs.toml, renut_hooks.toml, overrides.toml) `app/generated/codegen.stamp` is deleted before the build | the generator's dependency file (app/generated/codegen.d) records the four tomls under the real folder's path even in a build from the junction ("&" and spaces escaped), and Ninja did not see a change of renut_config.toml; with the stamp gone the build's codegen step runs (build 5 did: its generated code has the diet, checked by its locals and its missing lr stores) |
 | `app/assets` | a junction to the game folder | no second copy on a shared D: drive |
 | Internal project name | `renut` (as the base) | the base's CMake, passes and renderer glue name `renut_*` files and targets; the NRO, its title and the SD folder are ssasr-nx |
 | SDK host binaries | the base's `sdk/out/win-amd64` (rexglue.exe and the SDK libraries, built from the same sources at 5e318b38), the DXC binaries, `out/glslang` and `out/deko3d_tools` copied from the base's working tree | git leaves them out of a fresh copy (ilomilo-nx's finding) |
-| Register diet (codegen) | off for the first code generations (`non_volatile_as_local`, `elide_lr_stores`, `non_argument_as_local`) | each needs this game's own audit first (katamari-nx's and ilomilo-nx's order) |
+| Register diet (codegen) | off for the first code generations (`non_volatile_as_local`, `elide_lr_stores`, `non_argument_as_local`); on from build 5 (09:30) after the audit (20 functions excluded, 130 non-argument keeps, app/renut_config.toml) | each needs this game's own audit first (katamari-nx's and ilomilo-nx's order) |
 | PGO profiles | `pgo/` and `pgo-inplace/` emptied | they were Katamari's; a port trains its own |
 | Icon | `tools/switch/icon/ssasr_icon.jpg`, plain text made for this port | no game art |
 | Build turns | from 09:10 the group's convention: at most two builds and one Ryujinx run on the machine; this port's own Ryujinx runs only while nothing compiles | the brief says to take turns "as they do"; the other two sessions follow the user's rule relayed by the Ridge Racer 6 session ("two builds and one ryujinx session at a time overall is fine"); my question to that session about it got no answer by 09:10, and waiting for single slots cost about an hour |
@@ -182,7 +183,7 @@ On the generated tree after post_codegen in full:
 So the machine copies' register liveness keeps the base's defaults (`SASRT_REG_LIVENESS_EXIT_ABI` and `_HOOKS_ABI`
 on); no `scratch_vectors_read_on_entry.txt`.
 
-## The register diet: not yet (2026-11-25)
+## The register diet: on from build 5 (2026-11-25)
 
 The three codegen keys left out (`non_volatile_as_local`, `elide_lr_stores`, `non_argument_as_local`) were audited on
 scratch code generations (`out/audit/manifest_gen.toml` / `gen2.toml`: the app's config with absolute paths, out of the
@@ -212,6 +213,12 @@ after a function's `blr`, a pointer 0x823CC050 decoded as `lwz r17,-16304(r28)`;
 share_registers is wrong for these (their non-volatile saves would be elided and their callers' registers clobbered),
 so the plan is `non_volatile_as_local_exclude` for the five and every direct caller (so the register they read is the
 caller's own ctx value, as on the console, wherever the caller set it).
+
+**On (build 5, 09:30):** the three keys in app/renut_config.toml with 20 excluded ranges (the five and their callers)
+and 130 `non_argument_as_local_keep` addresses (tools/non_argument_audit.py: functions that read r0 / r11 / r12 or a
+non-argument volatile their caller set, xstart among them). Checked in the generated code: r12 and r31 locals, no `ctx.lr`
+stores. The first diet run (cg13_census1) reached the test drive with every self-check at 0 differences (r1 mirror
+764 M calls, 1.29 M stack forwards).
 
 ## Media: what the game has (2026-11-25)
 
@@ -262,3 +269,40 @@ caller's own ctx value, as on the console, wherever the caller set it).
   buffer ("%s%i:" built on its stack), long gone when the dispatch thread ran it. Copied at the call now (handoff 02).
 - tools/indirect_calls.py tagged no call site in this tree (the generator's `ctx.lr` store and the r1 local's suffix):
   fixed (handoff 04), takes effect at the next post_codegen.
+- **menu5** (09:21, build 4): the CRIWARE logo, the attract movie, the front end, a new profile's first race intro
+  (Seaside Hill / Whale Lagoon, Sonic's car) and the test drive (the game's tutorial drive: "Press [button] to exit
+  test drive") with its UI, shadows and HUD, 240 s, 60 fps, every self-check 0 differences.
+
+## The gameplay census and the log-decided keys (2026-11-25, steps 1 and 5)
+
+The input script (`16:START`, A every 4 s to 96 s, `100:RT@300`, A every 6 s from 104 s, `LT@1.5` every 25 s from
+130 s, random sticks from 110 s) takes a new profile through the front end into the test drive and drives it. The
+two runs: **cg13_census1** (09:56, build 5 with the diet, 330 s, `banjo_diag_runtime_census`) and **hang1** (10:03,
+the same, 360 s). `tools/ssasr_log_keys.py` reads the 10 s lines.
+
+**CG-13 (BLUR_FPCR_ONE_MODE).** 17 of 26 windows met a denormal: at most 182 of about 70,000-110,000 FPU-mode regions a
+second (0.2 %), 0 any-mode cold paths; about 164,000 flush-mode switches a second in the game code (the console's
+`msr fpcr`s the one-mode build leaves out). The sites (the switch back to VMX mode that ends each counted region):
+63 % `banjo::FormsSelfCheck` (the base's own deliberate ones at start-up); 21 % `sub_8258ACD0`'s `vrefp` (a per-car
+update called for each of the 18,544-byte car records by `sub_825D9B08`; the region before it holds an integer to
+float conversion and the virtual calls of the previous car, so its denormal operation is not pinned down); 16 %
+`sub_82370298`'s `vmaddfp` (a vector mixing loop with `dcbt` prefetches, called through a pointer; its scalar code
+builds gains with `fadds` / `fmuls` / `fmadds` of loaded floats: a gain decaying towards zero); the rest one-offs in
+VMX code (sub_82456D90, sub_82457A28, sub_825F6B50, sub_82465E18). Verdict: no site found that divides, normalises or
+guards against such a value, so the Switch build keeps the base's default (ON). Not exact: `sub_8258ACD0`'s region is
+the one to read first if a console run shows a car or camera fault the PC does not.
+
+**The four keys** (porting prompt step 5; gameplay windows only, test drive 60-266 s):
+- `sasrt_gpu_skip_inert_draws`: 61-271 inert draws skipped in 13 of 21 gameplay windows: **stays true** (the default).
+- `ultimate_renut_replay_inherit_same` and `banjo_renut_tags_check`: their lines never appear. The game records no
+  command buffers (100 % immediate draws: "0 replayed from recorded command buffers"), so neither check ever runs;
+  the toml sets the prompt's values (false, 256) for the record, at no cost or effect either way.
+- `banjo_renut_stream_redeem`: no line in 200 s of driving; **false** once a full race (not only the test drive)
+  shows none either.
+
+**A hang (cg13_census1, 266 s).** The game thread's 10 s reports, the input script, the render thread's and the XMA
+thread's lines all stopped at 10:00:28; the SDL audio thread and the capture thread went on (silence, "no game image
+to capture"). The captures before it show the test drive with a white title card every 30 s (106, 136 ... 257 s; no
+file opened at them, so not a load); the stop came 9 s after the sixth. hang1 (the same script, 360 s) drove on
+without the cards and without a hang. Every PC run from here goes through `tools/hang_dump.ps1` (run_pc's arguments;
+a 25 s gap in the 10 s reports attaches lldb and writes every thread's backtrace) until one catches it.

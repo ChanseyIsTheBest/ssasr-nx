@@ -54,8 +54,14 @@ SHIPPED = {
     # SMAA's composite and the four log-decided keys: set by LOGGED below once this port's gameplay logs decide them
     # (docs/ssasr-notes.md).
 }
-# ssasr-nx: the keys this port's own gameplay logs decide (docs/ssasr-notes.md); empty until they are measured.
+# ssasr-nx: the keys this port's own gameplay logs decide (docs/ssasr-notes.md, "The gameplay census and the
+# log-decided keys"). sasrt_gpu_skip_inert_draws stays at the base's true (61-271 inert draws skipped in most windows
+# of the test drive); banjo_renut_stream_redeem waits for a full race.
 LOGGED = {
+    # The game records no command buffers (every draw immediate), so neither check runs: the prompt's values, for the
+    # record (no cost or effect either way).
+    'ultimate_renut_replay_inherit_same': 'false',
+    'banjo_renut_tags_check': '256',
 }
 SHIPPED.update(LOGGED)
 # Katamari's own keys in the base's file (its hand natives and its DLC switch), not in this port.

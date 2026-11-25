@@ -40,3 +40,22 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   stack. Bound to the base's first-release form; 11 more found hook bodies turned on (their registers N&B's); the
   export switch words; the translator's POSITION1 interpolator and getWeights3D; every one of the 6,742 shaders into
   the dump. post_codegen again (the new hooks were bypassed by direct calls).
+- 08:30-08:52 menu1-menu3: the script VM's invalid native call (the update not mounted: `--update_data_root` cured it),
+  then the overlapped XamContentCreate's dangling root name (fixed in the SDK). tools/lldb_trap.ps1 for host
+  backtraces at the dispatcher's trap and at C++ throws. tools/indirect_calls.py tagged no site in this tree (fixed).
+- 08:52-09:21 builds 3 and 4 (each re-translated every shader: the gpu.cmake dependency on a BUILD_ALWAYS target,
+  fixed after). The base never compiled or called title_update.cpp: wired in.
+- 09:21 **menu5: the PC port reaches gameplay**: the CRIWARE logo, the attract movie, the front end, a new profile's
+  first race (Seaside Hill / Whale Lagoon intro, Sonic's car) and the tutorial with its UI, shadows and HUD, 240 s,
+  no crash, 60 fps. One run-time vertex shader (POSITION0-5) missing from the cache: POSITION5's location added.
+- 09:30 Build 5: the register diet on (20 functions excluded, 130 kept), POSITION5, the shader-cache trigger fix.
+  Handoffs 01-06 in D:\sonic & sega all star racing\out.
+- From 09:10 the group's build-turn convention followed (docs/ssasr-notes.md, "Decisions").
+- 09:53 Build 5 done (0 DXC errors over 6,745 shaders; its generated code has the diet: the stamp was deleted first).
+- 09:56 cg13_census1 (330 s, the test drive): CG-13 17 of 26 windows, at most 182 of ~85,000 regions a second, sites
+  read: the Switch keeps BLUR_FPCR_ONE_MODE on. The log-decided keys: inert draws skipped (stays true), the two
+  command-buffer checks never run (false / 256 for the record), stream_redeem waits for a race. **The game froze at
+  266 s** (game, render and XMA threads silent; audio and capture threads alive). hang1 (10:03, same script) did not.
+  tools/hang_dump.ps1 (lldb backtraces at a gap in the 10 s reports) for every PC run from here.
+- 10:09 Switch shader translation (tools/switch_shaders.ps1) and hang2 (the race script with the audio channel census
+  and the PC profiler) at the same time.
