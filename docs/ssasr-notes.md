@@ -32,6 +32,11 @@ the worked example). GPL-3.0 where the sources are. Game data is never committed
 | PGO profiles | `pgo/` and `pgo-inplace/` emptied | they were Katamari's; a port trains its own |
 | Icon | `tools/switch/icon/ssasr_icon.jpg`, plain text made for this port | no game art |
 | Build turns | from 09:10 the group's convention: at most two builds and one Ryujinx run on the machine; this port's own Ryujinx runs only while nothing compiles | the brief says to take turns "as they do"; the other two sessions follow the user's rule relayed by the Ridge Racer 6 session ("two builds and one ryujinx session at a time overall is fine"); my question to that session about it got no answer by 09:10, and waiting for single slots cost about an hour |
+| Gamma | the game's own gamma ramp on (`banjo_renut_game_gamma`) | the user against console footage: "the gamma is a bit too bright compared to the real console" |
+| Machine copies | every sampled function the copier takes (313), except those under 40 instructions and tiny leaves | the user: "all should be machined if possible"; the base measured small copies +188 % slower on the console (callers lose the inline, every call hands the registers over), so those stay generated unless the user wants them anyway |
+| Installer codecs | the movies ZXC, everything else LZ4 | the user's rule ("unless zxc gives a sig better result"); measured: ZXC at most 1.5 % smaller anywhere |
+| Installer re-encodes | the template's defaults kept (H.265 movies and Opus sounds ticked; both lossy) | the page offers them as options; publishing and the defaults are the user's decision (final report) |
+| Emulator tests of installer output | a hard-link copy of the game folder (tools/make_link_root.py) with the stand-ins, the emulator SD's `game_root` junction pointed at it for one run and put back, the folder index made by the installer's own code | the game folder and its junction stay as they are; Ryujinx's full folder scan otherwise takes the whole run |
 
 ## The game (2026-11-25)
 
