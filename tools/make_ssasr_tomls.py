@@ -44,6 +44,9 @@ SHIPPED = {
     'renut_post_process_precision': '"Game"',
     # The game's own gamma ramp, as the 360's display applies it (the user, against console footage, 2026-11-25).
     'banjo_renut_game_gamma': 'true',
+    # The EDRAM depth restore (off in the base): the bloom source pass's half-res depth is the game's depth-as-colour
+    # copy; without it the waterfalls' glow showed through the stands' roofs (the user, 2026-11-25; PC A/B).
+    'sasrt_renut_depth_restore': 'true',
     'frame_cap': '"Off"',
     'target_refreshRate': '-1',
     'masseffect_renderer_native': 'false',

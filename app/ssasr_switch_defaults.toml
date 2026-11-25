@@ -12,6 +12,12 @@ msaa_level = 1
 # the gamma ramp the game loads, as the 360's display applies it (64 -> 193, 128 -> 462 of 1024: about x^1.2; the base
 # leaves it off). Both Renut and the emulated GPU drew without it, brighter than the console.
 banjo_renut_game_gamma = true
+# ssasr-nx (2026-11-25, the user: "the waterfall shouldn't be poking through"; A/B on the PC): the EDRAM depth restore
+# (off in the base). The game copies its full-resolution depth as colour into a 640x360 target over its 640x384 half-res
+# depth target, then tests its bloom source pass (the waterfalls' glow) against that depth; without the restore the glow
+# showed through the stands' roofs as faint vertical stripes. Needs the console's 8-bit post buffers (the "Game"
+# post-process precision below in the dist tomls; a 16-bit copy is no candidate).
+sasrt_renut_depth_restore = true
 banjo_renut_render_height_docked = 720
 banjo_renut_display_height_docked = 720
 banjo_forwarder_program_id = ""

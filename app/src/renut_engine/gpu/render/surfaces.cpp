@@ -1778,6 +1778,27 @@ HostSurface *DepthRestoreSourceLocked(const HostSurface *depth) {
               (c->format == plume::RenderFormat::R8G8B8A8_UNORM || c->format == plume::RenderFormat::B8G8R8A8_UNORM))
             d->sasrt_restore_candidates.push_back(c);
         }
+      // ssasr-nx (2026-11-25, diagnostic): the depth target's EDRAM base and pitch and every colour target over the same
+      // base (any pitch), with what the candidate test above looks at: why a game's depth-as-colour copy (Sonic & SEGA
+      // All-Stars Racing's half-res depth for its bloom source pass) is or is not taken. The first 12 depth targets.
+      static uint32_t diag_logged = 0;
+      if (own_found && diag_logged < 12) {
+        ++diag_logged;
+        std::string others;
+        for (const auto &[key, target] : g_targets) {
+          const HostSurface *c = target.get();
+          if (c && !c->depth && (key & 0xFFF) == (own_key & 0xFFF))
+            others += fmt::format(" [{:08X} {}x{} pitch {} msaa {} format {} samples {} scale {}{}]", c->guest_va,
+                                  c->width, c->height, (key >> 12) & 0x3FFF, (key >> 26) & 3, u32(c->format),
+                                  u32(c->samples), c->scale.code,
+                                  std::find(d->sasrt_restore_candidates.begin(), d->sasrt_restore_candidates.end(),
+                                            c) != d->sasrt_restore_candidates.end() ? " CANDIDATE" : "");
+        }
+        RGPU_INFO("[renut] depth restore candidates of depth target {:08X} {}x{} (EDRAM base {}, pitch {}, msaa {}): {} "
+                  "taken; colour targets at the same base:{}", depth->guest_va, depth->width, depth->height,
+                  own_key & 0xFFF, (own_key >> 12) & 0x3FFF, (own_key >> 26) & 3, d->sasrt_restore_candidates.size(),
+                  others.empty() ? " none" : others);
+      }
       sasrt::gpu_round::Count(sasrt::gpu_round::kRtRestoreCandidates, 1, 1);
     }
     HostSurface *best = nullptr;

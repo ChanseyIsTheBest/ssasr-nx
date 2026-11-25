@@ -572,6 +572,7 @@ renut_shadow_resolution = "1x"
 renut_ambient_occlusion = "Half"
 banjo_xma_frame_cache = false
 msaa_level = 1
+sasrt_renut_depth_restore = true
 ultimate_renut_replay_inherit_same = false
 banjo_renut_tags_check = 256
 

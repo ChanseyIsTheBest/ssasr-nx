@@ -2206,6 +2206,25 @@ struct Targets {
   bool depth_dropped = false;
 };
 
+// ssasr-nx (2026-11-25, with sasrt_renut_depth_restore): a draw that writes both a colour target over its depth target's
+// EDRAM (one of the depth's restore candidates: the same base and pitch) and that depth target's stencil or depth bumped
+// the colour's write sequence first, so the depth always looked newer and the restore never took the colour's words.
+// On the console the two writes go to one EDRAM, where the game means the colour's words to stand: Sonic & SEGA All-Stars
+// Racing draws its full-resolution depth as colour into a 640x360 target over its 640x384 half-res depth target (with a
+// stencil pass in the same draws), then tests its bloom source pass (the waterfalls' glow) against that depth; without it
+// the glow showed through the stands' roofs. The colour is made the newer write again here.
+static void SsasrAliasedColorWinsLocked(const Targets &targets, u32 color_count, u32 color_mask) {
+  if (!targets.depth || !banjo::renut_gpu::DepthRestoreOn())
+    return;
+  const std::vector<HostSurface *> &candidates = targets.depth->sasrt_restore_candidates;
+  if (candidates.empty())
+    return;
+  for (u32 i = 0; i < targets.color_count && i < color_count; ++i)
+    if (((color_mask >> (4 * i)) & 0xF) &&
+        std::find(candidates.begin(), candidates.end(), targets.colors[i]) != candidates.end())
+      targets.colors[i]->write_seq = ++g_surface_write_seq;
+}
+
 // banjo-nx (2026-10-19, banjo_deko3d_depth_handover; "Depth hand-over" below): the targets of the draw whose textures
 // FillTextures binds (a destination is not sampled from the image of a target of its own draw), and what is done
 // before a depth target is bound again.
@@ -12438,6 +12457,7 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
     if (((dc & 2) && (dc & 4)) || ((dc & 1) && ((f.kp_hot.stencil_ref_mask >> 16) & 0xFF) != 0)) {
       ++targets.depth->writes;
       targets.depth->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
+      SsasrAliasedColorWinsLocked(targets, f.kp_hot.color_count, f.kp_hot.color_mask);  // ssasr-nx (2026-11-25)
     }
     if (dc & 1) {  // sasrt-nx's SasrtWarnStencilOnD32f inside it (rr6-nx, 2026-11-09)
       const bool first_stencil = !targets.depth->stencil_used;  // sasrt-nx (2026-11-11, port 75; renut_diag_formats)
@@ -15192,6 +15212,7 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
     if (depth_writes || stencil_writes) {
       ++targets.depth->writes;
       targets.depth->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
+      SsasrAliasedColorWinsLocked(targets, key.color_count, key.color_mask);  // ssasr-nx (2026-11-25)
     }
     if (dc & 1) {  // sasrt-nx's SasrtWarnStencilOnD32f inside it (rr6-nx, 2026-11-09)
       const bool first_stencil = !targets.depth->stencil_used;  // sasrt-nx (2026-11-11, port 75; renut_diag_formats)
