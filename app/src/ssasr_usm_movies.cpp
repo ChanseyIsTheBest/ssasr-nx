@@ -17,8 +17,9 @@
 //   sub_823E6308(dec, error)   the error path                                         = sasrt's sub_82E99660
 // The decoder's fields past +5000 sit 4 bytes later than in sasrt's version (slice count +5040, last macroblock +5208,
 // macroblock count +5220, chunk +5292, slice errors +5412, stop flag +5416, thread pool +5420); the error counter
-// (+4968) and the picture's 64 bytes of parameters (+4976: its three planes at +32 / +36 / +40, the pitches at +44 /
-// +46) are where sasrt's are.
+// (+4968) is where sasrt's is. The picture being decoded is NOT sasrt's +4976+32: in this version the macroblock
+// writers take its planes from +5044 / +5048 / +5052 (U, V, Y) and its pitches from +5056 / +5058 (the first build wrote
+// to +5008, zero by then: green pictures in RenderDoc; kDecPlanes below).
 #include <rex/cvar.h>
 #include <rex/filesystem/sfd_hevc.h>
 #include <rex/hook.h>
@@ -65,8 +66,14 @@ REXCVAR_DEFINE_INT32(ssasr_hevc_decode_priority, 0x2C, "SSASR/Movies",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_STRING(ssasr_usm_planes, "UVY", "SSASR/Movies",
                       "Which picture plane each of Sofdec's three output planes (the picture's parameters +32, +36, +40) "
-                      "is (MPV 2.08x: +32 Cb, +36 Cr, +40 Y)")
+                      "is (+5044 Cb, +5048 Cr, +5052 Y in MPV 2.067)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+REXCVAR_DEFINE_INT32(ssasr_usm_diag, 0, "SSASR/Movies",
+                     "Diagnostic: the first N movie pictures' plane addresses, pitches and each plane's first rows "
+                     "(mean, minimum, maximum of their bytes): after Sofdec's decode for a picture without a tag, after "
+                     "the H.265 picture's copy for a tagged one; 0 = none")
+    .range(0, 64);
 
 REX_EXTERN(__imp__sub_823EAEC8);
 REX_EXTERN(sub_823E8130);  // the next start code (dec, -1, sj): 0 or an error
@@ -76,8 +83,12 @@ REX_EXTERN(sub_823E6308);  // the error path (dec, error)
 
 namespace {
 
-constexpr uint32_t kDecPlanes = 4976 + 32;
-constexpr uint32_t kDecPitches = 4976 + 44;
+// MPV 2.067 (unlike sasrt's 2.082, which writes through +4976+32): the picture being decoded is the block at +5044 (U,
+// V, Y planes; the chroma and luma pitches at +5056 / +5058), which sub_823EB2B8 fills from +5008 before the slices and
+// the macroblock writers read (+5008-+5020 are zero by the slice loop: ssasr_usm_diag's first run). The two reference
+// pictures are at +4976 and +4992 in the same form; the three planes of each lie Y, U, V back to back.
+constexpr uint32_t kDecPlanes = 5044;
+constexpr uint32_t kDecPitches = 5056;
 constexpr uint32_t kDecCounterA = 4968;
 constexpr uint32_t kDecSliceCount = 5040;  // halfword
 constexpr uint32_t kDecLastMb = 5208;
@@ -566,6 +577,38 @@ uint64_t SliceLoop(PPCContext &ctx, uint8_t *base, uint32_t dec, uint32_t sj) {
 
 // Whether the picture's first slice, at the stream joint's read position, carries a tag: a look at the bytes there
 // (GetChunk, then UngetChunk: nothing consumed), the first slice start code within them, the tag after its header.
+// ssasr_usm_diag: the picture block's planes and pitches, and each plane's first rows' bytes.
+void DiagPlanes(uint8_t *base, uint32_t dec, const char *what) {
+  static std::atomic<int> shown{0};
+  static const int limit = REXCVAR_GET(ssasr_usm_diag);
+  if (limit <= 0 || shown.fetch_add(1, std::memory_order_relaxed) >= limit)
+    return;
+  std::string words;
+  for (uint32_t k = 0; k < 24; ++k)
+    words += fmt::format(" {:08X}", Ld32(base, dec + 4976 + k * 4));
+  std::string planes;
+  for (uint32_t g = 0; g < 3; ++g) {
+    const uint32_t p = Ld32(base, dec + kDecPlanes + g * 4);
+    if (!p) {
+      planes += fmt::format(" | {}: null", kDecPlanes + g * 4);
+      continue;
+    }
+    uint64_t sum = 0;
+    uint32_t lo = 255, hi = 0, n = 0;
+    for (uint32_t y = 0; y < 64; y += 8)
+      for (uint32_t x = 0; x < 256; ++x) {
+        const uint8_t v = base[p + y * 640 + x];
+        sum += v;
+        lo = std::min<uint32_t>(lo, v);
+        hi = std::max<uint32_t>(hi, v);
+        ++n;
+      }
+    planes += fmt::format(" | {} {:08X}: mean {:.1f} min {} max {}", kDecPlanes + g * 4, p, double(sum) / n, lo, hi);
+  }
+  REXLOG_INFO("[usm] {} picture, decoder {:08X}: +4976{}; pitches {} {}{}", what, dec, words,
+              Ld16(base, dec + kDecPitches), Ld16(base, dec + kDecPitches + 2), planes);
+}
+
 bool PeekTag(PPCContext &ctx, uint8_t *base, uint32_t sj, uint32_t scratch, uint32_t *id, uint32_t *index) {
   Chunk(ctx, base, sj, 24, 1, scratch);
   Chunk(ctx, base, sj, 28, 1, scratch);
@@ -589,6 +632,7 @@ REX_HOOK_RAW(sub_823EAEC8) {
   ctx.r4.u64 = sj;
   if (!tagged) {
     __imp__sub_823EAEC8(ctx, base);  // Sofdec decodes the MPEG-1 picture as before
+    DiagPlanes(base, dec, "Sofdec's");
     return;
   }
   if (g_tagged.fetch_add(1, std::memory_order_relaxed) == 0)
@@ -599,5 +643,6 @@ REX_HOOK_RAW(sub_823EAEC8) {
   const uint64_t result = SliceLoop(ctx, base, dec, sj);
   ctx.r1.u64 = r1;
   HevcPicture(base, dec, id, index);
+  DiagPlanes(base, dec, "an H.265");
   ctx.r3.u64 = result;
 }
