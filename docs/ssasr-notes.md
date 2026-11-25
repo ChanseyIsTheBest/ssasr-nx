@@ -669,3 +669,45 @@ ones (the race in Ryujinx goes another menu path).
   no function in the audio code stores a literal 2 at +8 and a float at +24 of one record (scratch search, 22:50). Next
   time: a dynamic trace on the game thread (a breakpoint on the queue's writer, found from the ring buffer the
   applier reads), or the game's own engine-pitch code from the sound bank names. The guard stays meanwhile.
+
+## The console's GPU breakdown (2026-11-25, 23:06-23:13, rc2 on the console, handheld; the user: "sysftpd my sd card
+## and give me a gpu performance breakdown")
+
+The logs were read over sys-ftpd into `out/console_runs/rc2_1/` (not committed) and summed by
+`tools/gpu_profile_summary.py` (Renut's per-10 s GPU profile blocks; the blocks at or above `--min-ms` are the race).
+
+- The setup: handheld mode, 1280x720 swapchain and 3D at 1280x720 (1x), dynamic resolution off (its default in both
+  modes). GPU 460.8 MHz, memory 1600 MHz, CPU 1020 MHz all through run 4; SoC 35-38 C, so no throttling.
+- GPU-bound in the race: the GPU's time a frame equals the frame time (run 4: 61-79 ms GPU at 12.9-16.9 fps), while the
+  render thread is busy 9-17 ms a frame and the CPU total is about 100 % of 400 %. The front end runs at 58-59 fps with
+  the GPU at 3.6-9 ms.
+- Two Seaside Hill races, the same shaders: run 1 (23:08:10-23:08:59) at 25-31 ms GPU (32-39 fps); run 4
+  (23:11:16-23:12:30) at 61-79 ms (13-17 fps). The heaviest shader cost 0.30 ms a draw in run 1 and 1.0 ms in run 4,
+  with the same shadow-map draws (108 a frame). The logs do not say why (run 1's clocks were not logged; the race mode,
+  the camera or the number of racers may differ). Open.
+- Run 4's blocks at or above 50 ms (129 frames, 68.9 ms a frame on average):
+
+  | ms a frame | share | what |
+  |---|---|---|
+  | 49.9 | 72.5 % | scene and full-screen draws at 1280x720 |
+  | 4.7 | 6.8 % | depth resolves (D24FS8 depth to the guest's words) |
+  | 3.8 | 5.5 % | draws at 1280x736 (the final composite, PS 2B45758E20AE9E6D, 3.0 ms) |
+  | 2.0 | 2.9 % | SMAA (edges 1.4 ms) |
+  | 1.8 | 2.6 % | colour resolves |
+  | 1.2 | 1.8 % | 640x360 post-processing (PS 106A6E087375931D) |
+  | 0.9 | 1.3 % | the 1024x1024 shadow map (depth only, 108.6 draws a frame) |
+  | 2.5 | 3.6 % | the rest: 320x192, 640x384, 64x64, 160x96 passes, present and overlays |
+
+- The heaviest pixel shaders in those blocks: PS 1A491BCB40E63231 15.2 ms (14.6 draws a frame), PS B108861FA53B5A06
+  5.7 ms (0.7 draws a frame, so about 8 ms a draw when drawn), PS C9626FD645748341 3.2 ms, PS 8236CD80AC47815D 2.0 ms,
+  PS 1A894CD2CECDF556 2.0 ms, PS 5D261D3A30EF76A1 1.4 ms.
+- PS 1A491BCB40E63231 (2,149 lines of GLSL, 69 fetches) is a lit-surface shader with a 13-tap shadow-map filter: a
+  depth-compare fetch at the centre and at twelve offsets (the eight neighbours at 1 texel and the four diagonals at
+  0.5). B108861FA53B5A06, 1A894CD2CECDF556 and 1D43FC374B040958 have the same 13 taps on the same slot, and
+  8236CD80AC47815D on another slot. Every tap carries the translator's run-time fetch handling, decided from the fetch
+  constant: a stacked-3D path (two array fetches and a lerp), the texture-size query, the resolution-scale table (seven
+  compares) and the 24-bit float depth decode. The branches are uniform, so the cost is ALU and registers rather than
+  divergence. Specialising them per draw is where the most GPU time is.
+- Options, none taken (the picture ones are the user's decision): dynamic resolution in handheld
+  (`banjo_renut_dynamic_resolution_handheld`, 540-720 lines against 34.5 ms); docked mode (768 MHz GPU); SMAA off
+  (2.9 %); specialising the shadow-tap fetch code in the translator (same picture); the depth resolves (6.8 %).
