@@ -785,6 +785,12 @@ now resolves the junction. The empty D:\builds it made is left (the shell refuse
 - Looked at and left: the shadow maps as D32F without stencil (sasrt-nx's item 68): draws use the 1024x1024 target's
   stencil here ("[formats] stencil used by a draw"), so not provably the same.
 
+### A slip (01:31)
+
+A PC compile check was started during this port's own emulator run (emu_cup2), against the turn rule ("never build
+during my own emulator run"). Stopped within seconds; it had failed at its configure step (vswhere not on the Git
+Bash PATH) and compiled nothing. The PC check is done after the run instead.
+
 ### The installer (01:30)
 
 Its release NRO rebuilt from app/out/switch-release (the same two runtime items; md5 3e6189f1) and committed with its
@@ -799,6 +805,9 @@ out/emu_cup_misses.toml (the race toml, RT and A every 8 s to 1,500 s, `banjo_de
 race 1 (Seaside Hill), race 2 (the casino track, its audio BHE; renders right at 866 s) and race 3 (SAE). 1,284
 variants missed the cache there (the new tracks'); its pipeline list, those misses and the emulator SD's cache (with
 this run's own compiles) go into out/dksh4, so the user's console starts those tracks on their own variants too.
+emu_cup2 (01:27-02:03, out/emu_cup_long.toml: the same held to 2,150 s): the emulator's save had moved the menus on,
+so this run raced three other tracks (their audio FFE, HDE, SME); 1,147 more misses, no draw waited. Into out/dksh5.
+The PC build compiles with the GPU items (02:05; they act on deko3d only).
 
 ### The race frame's structure (the console's own [trace] of 23:12:00 in run 4, and emu_slice1's [drawlog])
 
