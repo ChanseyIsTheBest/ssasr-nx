@@ -37,7 +37,7 @@ copies behind hooks) the guard ran each copy and the generated original on the s
 and every byte written, on every call, through the logos, the front end, the test drive, the menus and a race: 309 of
 the 313 reached, 128,385,139 calls compared, 0 differences. The game's reverb (sub_8237BE40) was left unguarded in that
 run, because guarding it on every call slows the audio thread so much that the game waits on it at the autosave notice;
-its copy runs unguarded in every normal run. The Switch build with all 313 in Ryujinx: the logos, the intro movie, the
+its copy runs unguarded in every normal run. On ARM: a guard build of this NRO's code in Ryujinx (the copies and the originals both compiled for aarch64) compared 1,868,279 calls of 242 copies through the front end and the test drive: 0 differences. The Switch build with all 313 in Ryujinx: the logos, the intro movie, the
 title and the front end (one earlier run stopped at the attract movie's start under heavy load; the next two played it
 through).
 
