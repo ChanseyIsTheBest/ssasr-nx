@@ -818,6 +818,21 @@ at 30 s: lap 1, 8th, the blind drive leaves the track at times), then HOME, X, A
 - fps 19-45: in some windows the render thread is now the longer side (08:03:28: render thread 32.5 ms, GPU 30.9;
   08:04:08: 21.9 / 30.0). The frame rate's next limit is the render thread (the CPU), not the GPU.
 
+**The race's CPU** (the same run's logs/rex/rex_profile.log, its windows 19-38: the race; tools/switch_cpu_breakdown.py
+with app/out/switch/renut.map of that build; out/console_runs/gpu1/cpu_breakdown_race.txt): 36.4 fps, CPU total 215 %
+of 400 %, system core 3 idle 46 %.
+- Per thread (% of one core): the game's main thread 96.9 (floating on cores 0-2) - **the frame rate's limit in the
+  race**, not the GPU (25.4 ms) nor the render thread; the render thread 54.1 (pinned to core 1); the game's audio
+  thread 37.8 (floating); the XMA decoder 13.7 (floating); the command recording worker 7.8 (core 3); the audio worker
+  1.7 and audio out 1.2 (core 3); the timer queue 1.2.
+- The main thread: 39 % recompiled game code, 39 % machine copies, 17 % the renderer's capture on the game side
+  (CaptureDelta 4.2 %, the capture queue, render_thread::Push), 2 % code outside the map. Its top functions are flat:
+  sub_82468C28 (copy) 4.7 %, sub_8262A918 4.3 %, sub_82469D78 2.6 %, sub_82456A70 (copy) 2.2 %, sub_8244F008 1.4 %.
+- The render thread: 89 % Renut (FastDrawLocked 18 %, PushFloatConstants 9 %, FillTextures 7 %, WholeGeometryTry 5 %,
+  PagesClean 3 %, FastExportReads 2 %, DrawStateLocked 2 %).
+- The audio thread: 62 % the reverb sub_8237BE40 (a machine copy), then the mixer's functions (sub_8236F130 7 %).
+- The XMA decoder: libavcodec's WMA Pro decode 36 %, the rest its copies and allocations.
+
 ### More items (each its own key, on, with an in-run A/B target for the console)
 
 4. **`ssasr_depth_slice_direct`** (A/B 301; render/draw.cpp): the depth resolves into slices 1 and 2 of the stacked
