@@ -791,6 +791,21 @@ tools/gpu_profile_summary.py, tools/ab_gpu_sum.py. Announce "ssasr console start
 7. Then the diagnostic run: ssasr_diag.toml (the resolve split, the missed-variant log, A/B 1, 301, 102, 104);
    tools/ab_gpu_sum.py on its log. Put the shipped toml back after.
 
+### Console run gpu1 (2026-11-26 07:52-07:56; rc7's NRO and out/dksh12's cache on the card, the shipped toml)
+
+The game started straight into the Seaside Hill test drive (Sonic alone, no AI cars); driven 60 s with ZR, then by
+the user; the user closed it. Handheld, CPU 1020 / GPU 460.8 / RAM 1600 MHz (the user's overlay).
+- GPU: the 12 gameplay blocks 23.7-29.9 ms a frame, **26.3 ms on average** (568 frames); 34-41 fps; render thread
+  8-16 ms. Run 4's race: 68.9 ms, 13-17 fps.
+- uam compiled nothing in the whole run: every variant from the cache (1,067 hits, 467 background reads, 289
+  pipelines built at once by ssasr_gpu_round_urgent).
+- By group (ms a frame, run 4's race in brackets): scene 1280x720 12.4 (49.9), depth resolves 3.0 (4.7), SMAA 2.2
+  (2.0), 1280x736 2.0 (3.8), resolves 1.7 (1.8), 640x360 1.2 (1.2), shadow maps 0.8 (0.9).
+- PS 1A491BCB40E63231 0.20 ms a draw (run 4: 1.0), 16 draws a frame (14.6): the same scenery, its own variant.
+- Now the heaviest single item: PS C9626FD645748341 (a full-screen 18-fetch pass, the boost blur by its look; 69
+  registers), ~4 ms each time it runs (60 % of frames), as in run 4: bound by its fetches and its occupancy.
+- Not a race: seven AI cars, their shadows and effects are not in it; the race is the next run.
+
 ### More items (each its own key, on, with an in-run A/B target for the console)
 
 4. **`ssasr_depth_slice_direct`** (A/B 301; render/draw.cpp): the depth resolves into slices 1 and 2 of the stacked
