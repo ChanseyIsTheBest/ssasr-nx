@@ -785,6 +785,14 @@ now resolves the junction. The empty D:\builds it made is left (the shell refuse
 - Looked at and left: the shadow maps as D32F without stencil (sasrt-nx's item 68): draws use the 1024x1024 target's
   stencil here ("[formats] stencil used by a draw"), so not provably the same.
 
+### The installer (01:30)
+
+Its release NRO rebuilt from app/out/switch-release (the same two runtime items; md5 3e6189f1) and committed with its
+manifest hash (ssasr-nx-installer b6e0daa; test/check_release.py: OK). Its variants.txt is unchanged (1,852 variants
+the page compiles in the browser): the Chao Cup list would make it 17,408 (9,329 without the alpha-function guesses),
+five to nine times the page's compile time; the console's urgent compiles fill what it lacks within the first minutes.
+The user's decision.
+
 ### The other tracks' variants (Ryujinx emu_cup1, 00:34-01:01: the race script held on to 1,500 s)
 
 out/emu_cup_misses.toml (the race toml, RT and A every 8 s to 1,500 s, `banjo_deko3d_log_misses`): the Chao Cup's
