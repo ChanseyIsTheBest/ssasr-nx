@@ -79,3 +79,11 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   8-bit post buffers, and the copy's colour write counted after its stencil write. The first Switch NRO (12:51; nacptool
   needed the title's "&" kept away from cmd.exe): in Ryujinx the logos, title, profile and the test drive's loading
   screen, then a GPU stall ("Wait on syncpoint 1 ... took more than 1000ms") at the track load, about 156 s in.
+- 14:20-15:30 The Switch: the stall was first-time uam compiles on the device (the watchdog); the DKSH cache (13,969
+  variants, 0 failed) removes it. Ryujinx shows partial / black frames (RenderDoc in Ryujinx: the composite and the
+  full-screen copies; 74 failed global loads in Ryujinx's translation of the 55 vertex shaders that read vertex data
+  through a storage buffer; draw resolves off: most frames right). The PC is right throughout; the console decides.
+- 14:30-15:00 The installer fork (ssasr-nx-installer): the shaders of the disc (records), the DLC (records inside the
+  Metal Sonic pack's LIVE package), the 8 run-time ones in the NRO; game.json.
+- 15:30-16:00 The 122 machine copies verified on the PC (0 differences); SMAA's composite set; the game ignores the
+  stereo speaker setting. The Switch NRO with all of it building.

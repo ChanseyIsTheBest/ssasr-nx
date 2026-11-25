@@ -456,3 +456,16 @@ translation is in these pictures). The console decides; the PC build is right th
   and 3 write one (memexport, binding 14). On deko3d a storage buffer is a global-memory access whose address the
   emulator must trace to a buffer; ilomilo-nx has no such shaders (0 warnings), so the 74 failed loads are most likely
   these, reading 0 in Ryujinx. To check on the console (the user's), not decidable here.
+
+## Audio channels, SMAA, the machine copies (2026-11-25, 15:45-16:00)
+
+- Audio (porting prompt step 5): the default (5.1) census: menus FL + FR; gameplay FL, FR, C, RL, RR (LFE never).
+  With `audio_speaker_config = 1` (stereo) the same: C, RL and RR stay full (stereo1). The game ignores the speaker
+  setting and mixes five channels itself: a stereo mix would need patching per game (blur-nx's tools/stereo_mix.py),
+  worth it only if audio is near the top of a console CPU profile. Not done.
+- SMAA: `banjo_renut_smaa_after_ps = "2B45758E20AE9E6D"` (the final composite) in the Switch settings, the dist tomls and
+  the PC runs: "SMAA ... 971 / 2211 frames" in gameplay windows (0 in the menus, which draw no composite).
+- Machine copies: switch_hot_bulk.py --merge of emu2's Ryujinx profile added 122 functions to localized_bulk.txt (43 under
+  40 instructions, 10 tiny leaves and 4 hooked left out); post_codegen made them (12 shards; it runs only with the code
+  generation, so by hand after a list change). PC verify (verify_copies1, 300 s, the race script): 53 of the 122
+  reached and on, 4.33 M calls compared, 0 differences; every self-check 0 differences; no hang.
