@@ -775,6 +775,21 @@ The 23:54 NRO (md5 48a09a13), out/dksh3's cache (19,336 variants) and its index,
 script first put it in D:\builds (run through the D:\ssasr-nx junction, whose parent is D:\); moved, and the script
 now resolves the junction. The empty D:\builds it made is left (the shell refuses to remove a folder at the drive's root).
 
+### The console run, when the console answers (the runbook)
+
+The tools: tools/switch_remote.py (MSYS_NO_PATHCONV=1 in Git Bash; local paths as D:/...), tools/console_drive.py,
+tools/gpu_profile_summary.py, tools/ab_gpu_sum.py. Announce "ssasr console start" / "done" to the other sessions.
+1. `switch_remote.py get pipeline_list.bin` (the console's own keys) and the newest logs: for the next cache.
+2. `put` rc5's ssasr-nx.nro, deko3d_shaders.bin and deko3d_shaders.bin.idx (about 750 MB, ~5 min at ~2.5 MB/s) and
+   out/console_runs/gpu1/ssasr_clean.toml as ssasr.toml (the shipped settings: the headline number).
+3. `shot`: the Home menu; launch only from this game's own tile (the guide's rule), else tell the user. Title id after.
+4. Menus by screenshots (the Switch's B confirms: the Xbox layout); a single race at Seaside Hill as in run 4.
+5. `console_drive.py OUT 200` (ZR held, one shot at 20 s), then HOME, X, A; fetch the logs after the close.
+6. tools/gpu_profile_summary.py on the log (--min-ms 0: all race blocks) against run 4's 68.9 ms; the deko3d line's
+   "stages given the generic variant" against run 4's 534.
+7. Then the diagnostic run: ssasr_diag.toml (the resolve split, the missed-variant log, A/B 1, 301, 102, 104);
+   tools/ab_gpu_sum.py on its log. Put the shipped toml back after.
+
 ### More items (each its own key, on, with an in-run A/B target for the console)
 
 4. **`ssasr_depth_slice_direct`** (A/B 301; render/draw.cpp): the depth resolves into slices 1 and 2 of the stacked
