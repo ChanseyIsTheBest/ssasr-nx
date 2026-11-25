@@ -802,6 +802,18 @@ tools/gpu_profile_summary.py, tools/ab_gpu_sum.py. Announce "ssasr console start
    Ryujinx (emu_slice1, the race with the draw log): "depth resolve into BACF28C0 slice 1 of 4 drawn into the layer",
    slice 2 the same; the mid and far shadows on the whole frames are there and shaped as before (the palm and fence
    shadows on the track at 363 s, the stands' roof at 272 s): a layer the views missed would leave them out.
+5. **`ssasr_resolve_cleared_as_clear`** (A/B 302; render/draw.cpp SsasrResolveAsClearLocked): a colour resolve of a
+   target nothing has written since its last whole clear (clear_known with the clear's generation and write count:
+   draws, clears, SMAA, view syncs and wipes all bump them) is a scissored clear of the destination's rect with the
+   same colour, not a copy draw reading the target. This game blanks its scene texture so every race frame (the
+   1280x720 target cleared, then resolved in its two EDRAM tiles: one 1280x720 read and write). Same bits: the
+   target's texels are what that same clear operation wrote (cmd->clearColor in ClearTargets); only colours whose
+   every component is 0 or 1, single-sampled, no exponent scale, and only where the copy itself would run
+   (ResolveCopyPossible: the same host format, a 2D destination, the formats a copy gives back exactly). NRO 02:52
+   (md5 6d359e50).
+   Ryujinx (emu_clear1, 02:52-02:59; the emulator's save now starts the snow track): "colour resolve of A3000270
+   (1280x736, untouched since its clear to (0, 0, 0, 0)) made a clear of the destination's 1280x720"; the race renders
+   right with its bloom (the blanked texture is the downsample chain's, whose last 8x8 feeds the exposure).
 - Looked at and left: the shadow maps as D32F without stencil (sasrt-nx's item 68): draws use the 1024x1024 target's
   stencil here ("[formats] stencil used by a draw"), so not provably the same.
 
