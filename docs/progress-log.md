@@ -116,3 +116,10 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   (CRI Movie 2.04's 64-byte prefix); 508.9 -> 193.9 MB; shown in its colours on the Switch build in Ryujinx after the
   current picture's planes were found at +5044. ZXC for the movies, LZ4 for the rest (measured: ZXC nowhere
   significantly better). The PC rebooted once (19:58); nothing was left half-done.
+- 20:25-21:15 rc2 (builds/2026-11-25_2023_rc2: commit 748f4b85's NRO). The installer end to end again with the final
+  settings (test/full_node.mjs, the zip on C: and deleted after): the GLSL package the reference one, the movies
+  ZXC-packed (Credits 97.8 %, Gameplay 98.6 %), packfile.xpac LZ4 (92.6 %), 4.65 GB; test/check_zip.py: every CRC,
+  every game file, the ZXC movies block for block: OK. The user: "can you please clean up files on D": this port's
+  emulator and PC run screenshots, RenderDoc captures, audio dumps, the H.265 test movies, RenderDoc exports, two
+  tools' scratch folders and the superseded rc1 removed (about 5 GB; the logs, the build folders, the shader pipeline's
+  files, the extracted DLC the record tools read, and the user's game, update and DLC files kept).
