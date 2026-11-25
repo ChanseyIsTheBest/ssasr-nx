@@ -827,7 +827,8 @@ Bash PATH) and compiled nothing. The PC check is done after the run instead.
 ### The installer (01:30)
 
 Its release NRO rebuilt from app/out/switch-release (the same two runtime items; md5 3e6189f1) and committed with its
-manifest hash (ssasr-nx-installer b6e0daa; test/check_release.py: OK). Its variants.txt is unchanged (1,852 variants
+manifest hash (ssasr-nx-installer b6e0daa; test/check_release.py: OK). Again at 06:41 with item 302 (release NRO md5 b7970170;
+ssasr-nx-installer 78a7356; check OK). Its variants.txt is unchanged (1,852 variants
 the page compiles in the browser): the Chao Cup list would make it 17,408 (9,329 without the alpha-function guesses),
 five to nine times the page's compile time; the console's urgent compiles fill what it lacks within the first minutes.
 The user's decision.
@@ -845,6 +846,8 @@ Coverage runs while the console slept (out/emu_cup_long.toml; each run the emula
 emu_clear1 (the snow track), emu_cup3 (FFM, SAM: 709 misses), emu_cup4 (HDM, JSM, SHH, SMM: 1,818 misses). Each
 list and its misses into the next pruned cache: out/dksh7 (33,261), dksh8 (37,389), dksh9 (45,501 variants, 719 MB);
 emu_cup5 (HDH, JSH, SAH, SHM: 1,157 misses): out/dksh10 (48,359 variants, 745 MB), in rc7.
+emu_cup6 (BHH, CPH, SMH): out/dksh11 (51,215); emu_cup7: out/dksh12 (51,335, 769 MB): +120 only, the script's
+reach is covered (its misses are the emulator SD's own cache's, which is the 00:00 one plus its compiles). Stopped.
 
 ### The race frame's structure (the console's own [trace] of 23:12:00 in run 4, and emu_slice1's [drawlog])
 
