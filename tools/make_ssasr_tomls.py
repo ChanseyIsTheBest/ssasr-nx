@@ -47,6 +47,8 @@ SHIPPED = {
     # The EDRAM depth restore (off in the base): the bloom source pass's half-res depth is the game's depth-as-colour
     # copy; without it the waterfalls' glow showed through the stands' roofs (the user, 2026-11-25; PC A/B).
     'sasrt_renut_depth_restore': 'true',
+    # SMAA's composite: the game's final composite pixel shader (the test drive's draw log, 2026-11-25).
+    'banjo_renut_smaa_after_ps': '"2B45758E20AE9E6D"',
     'frame_cap': '"Off"',
     'target_refreshRate': '-1',
     'masseffect_renderer_native': 'false',

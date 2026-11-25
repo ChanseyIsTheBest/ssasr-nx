@@ -573,6 +573,7 @@ renut_ambient_occlusion = "Half"
 banjo_xma_frame_cache = false
 msaa_level = 4
 sasrt_renut_depth_restore = true
+banjo_renut_smaa_after_ps = "2B45758E20AE9E6D"
 ultimate_renut_replay_inherit_same = false
 banjo_renut_tags_check = 256
 
