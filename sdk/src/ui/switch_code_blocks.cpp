@@ -39,6 +39,11 @@
 
 #include <switch.h>
 
+// ssasr-nx (2026-11-25): the player's toml next to the NRO (app/CMakeLists.txt sets it per port).
+#ifndef REX_SWITCH_TOML_NAME
+#define REX_SWITCH_TOML_NAME "katamari.toml"
+#endif
+
 extern "C" {
 // The executable's first instruction. Not __start__, an absolute linker symbol that is never relocated (the first build of
 // 1.0.1 used it, and the swap left the code where it was).
@@ -191,7 +196,8 @@ bool TurnedOffInToml() {
   const char* bar = strrchr(nro, '/');
   if (!bar) return false;
   char path[FS_MAX_PATH];
-  const int n = snprintf(path, sizeof(path), "%s%.*skatamari.toml", strchr(nro, ':') ? "" : "sdmc:",
+  // ssasr-nx (2026-11-25): the port's toml name (app/CMakeLists.txt REX_SWITCH_TOML_NAME); katamari-nx's by default.
+  const int n = snprintf(path, sizeof(path), "%s%.*s" REX_SWITCH_TOML_NAME, strchr(nro, ':') ? "" : "sdmc:",
                          static_cast<int>(bar - nro + 1), nro);
   if (n <= 0 || static_cast<size_t>(n) >= sizeof(path)) return false;
   FILE* f = fopen(path, "r");

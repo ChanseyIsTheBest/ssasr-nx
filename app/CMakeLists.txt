@@ -313,6 +313,15 @@ rexglue_setup_target(renut GPU_PLUGINS xenos)
 if(REXGLUE_PLATFORM_SWITCH AND TARGET rexcore)
     target_compile_definitions(rexcore PRIVATE REX_SWITCH_FALLBACK_EXE="/switch/ssasr-nx/ssasr-nx.nro")
 endif()
+# ssasr-nx (2026-11-25): the player's toml next to the NRO, which ui/switch_code_blocks.cpp reads itself before the cvars
+# (banjo_code_blocks = false). The SDK's default is katamari.toml, so the key in this port's ssasr.toml was never seen.
+if(REXGLUE_PLATFORM_SWITCH)
+    if(NOT TARGET rexglue_switch_startup)
+        message(FATAL_ERROR "rexglue_switch_startup (sdk/cmake/rexglue_switch.cmake) not made yet: REX_SWITCH_TOML_NAME "
+                            "would not reach ui/switch_code_blocks.cpp")
+    endif()
+    target_compile_definitions(rexglue_switch_startup PRIVATE REX_SWITCH_TOML_NAME="ssasr.toml")
+endif()
 
 # banjo-nx (2026-10-16): Renut's Direct3D-level renderer as a second renderer, chosen at boot (banjo_renderer = "renut";
 # cmake/banjo_renut_gpu.cmake, docs/renut-renderer-port.md). OFF builds banjo-nx's own renderer only.
