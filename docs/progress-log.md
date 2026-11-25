@@ -109,3 +109,10 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
 - The white title card seen during test drives (cg13_census1, hang1 at 106 s, emu_race1 at 168 s) is the same frame in
   both renderers (Vulkan on the PC, deko3d in Ryujinx): the game's own logo wipe, most likely its reset transition;
   to compare with console footage.
+- 17:50-20:15 The machine copies' guard runs stuck on one screen: the reverb's copy, guarded on every call, starves the
+  audio thread (tools/guard_bisect.py); with it unguarded, 312 copies guarded through the race: 128 M calls, 0
+  differences. The CRI USM movies as H.265 (the user: "work on the CRI stuff now"): this game's MPV 2.067 matched to
+  sasrt-nx's by shape (tools/func_match.py); the hook (app/src/ssasr_usm_movies.cpp) and the installer's USM path
+  (CRI Movie 2.04's 64-byte prefix); 508.9 -> 193.9 MB; shown in its colours on the Switch build in Ryujinx after the
+  current picture's planes were found at +5044. ZXC for the movies, LZ4 for the rest (measured: ZXC nowhere
+  significantly better). The PC rebooted once (19:58); nothing was left half-done.

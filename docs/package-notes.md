@@ -22,7 +22,21 @@ What was checked, and how
   corner, black under the HUD); the PC never shows it, and Ryujinx fails 74 global-memory loads in its translation
   of this game's 55 vertex shaders that fetch vertices through a storage buffer (ilomilo-nx, the same base: none).
   Whether any of it happens on the console is the first thing to look at.
+- The movies: with your own extracted files (this package's way) the game's USMs play through CRI's own MPEG decoder,
+  as before. The web installer can make them H.265 instead (NAME.usm.hevc: 509 -> 194 MB), which this NRO shows on the
+  console's video hardware; that path ran in Ryujinx (software H.265 there) with the right picture, not yet on a console.
 - No timing was compared between emulator runs (the console decides performance).
+
+The machine copies' check
+-------------------------
+313 functions run as machine copies (in place: the generated function's symbol is the copy). On the PC (the same
+copies behind hooks) the guard ran each copy and the generated original on the same inputs and compared every register
+and every byte written, on every call, through the logos, the front end, the test drive, the menus and a race: 309 of
+the 313 reached, 128,385,139 calls compared, 0 differences. The game's reverb (sub_8237BE40) was left unguarded in that
+run, because guarding it on every call slows the audio thread so much that the game waits on it at the autosave notice;
+its copy runs unguarded in every normal run. The Switch build with all 313 in Ryujinx: the logos, the intro movie, the
+title and the front end (one earlier run stopped at the attract movie's start under heavy load; the next two played it
+through).
 
 What to test first on the console (in this order)
 --------------------------------------------------

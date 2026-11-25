@@ -615,3 +615,13 @@ coded picture's planes. The game's own player, timing, audio and colour conversi
   0.19) 3.53; with the sounds as Opus too (0.88 to about 0.56: voices 47-49 %, music 81 % of their size, measured on
   the music, the character voices and the English commentary) about 3.21. The whole package with the shader package
   (0.59), the DLC (0.16) and the NRO (0.05): 4.65 with LZ4 only, 4.33 with H.265, about 4.01 with H.265 and Opus.
+- **The picture's planes (20:00-20:15).** RenderDoc in Ryujinx (rdc_hevc) showed the first build's movie green with
+  striped noise and its luma texture empty: nothing had been written. This version's slice loop runs with sasrt's
+  +4976+32 block already zero (ssasr_usm_diag on the PC: +5008-+5020 zero after the loop; the two reference pictures at
+  +4976 and +4992, each U, V, Y and the pitch pair 640 / 1280, its planes Y, U, V back to back). The macroblock writers
+  take the current picture from +5044 / +5048 / +5052 (U, V, Y) and the pitches from +5056 / +5058, which sub_823EB2B8
+  fills before the slices: kDecPlanes / kDecPitches now point there. After Sofdec's own decode of the logos' first
+  pictures +5052 holds 30 and +5044 / +5048 128; the H.265 pictures written there give the same (rdc_hevc3), and the
+  captured intro frame is the movie in its colours (out/hevc_movie_ryujinx.jpg).
+- The PC rebooted at 19:58 in the middle of an emulator run; the emulator SD's game_root junction and folder index had
+  already been put back (checked after), and the run was repeated.
