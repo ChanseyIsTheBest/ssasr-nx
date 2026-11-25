@@ -469,3 +469,7 @@ translation is in these pictures). The console decides; the PC build is right th
   40 instructions, 10 tiny leaves and 4 hooked left out); post_codegen made them (12 shards; it runs only with the code
   generation, so by hand after a list change). PC verify (verify_copies1, 300 s, the race script): 53 of the 122
   reached and on, 4.33 M calls compared, 0 differences; every self-check 0 differences; no hang.
+- The Switch build in Ryujinx (emu_rc1, 300 s, all of today's settings and the 122 copies in place): the resampler guard
+  acted 25 times (the PC: 1-2 a run), the rate 0xFFC00000, five to seven voices at the same moment each time: one value
+  all the 3D voices share goes NaN (the listener's velocity in the Doppler factor, a zero time step, ...). The guard
+  keeps the game running; the origin is still open (the Switch's one flush mode may add to it: CG-13).
