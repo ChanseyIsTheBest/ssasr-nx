@@ -576,6 +576,7 @@ sasrt_renut_depth_restore = true
 banjo_renut_smaa_after_ps = "2B45758E20AE9E6D"
 ultimate_renut_replay_inherit_same = false
 banjo_renut_tags_check = 256
+banjo_renut_stream_redeem = false
 banjo_renut_fast_draw_verify = true
 banjo_renut_resource_objects_verify = true
 banjo_renut_fetch_cache_verify = true

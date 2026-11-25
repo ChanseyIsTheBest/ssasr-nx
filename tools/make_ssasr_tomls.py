@@ -69,6 +69,8 @@ LOGGED = {
     # record (no cost or effect either way).
     'ultimate_renut_replay_inherit_same': 'false',
     'banjo_renut_tags_check': '256',
+    # No redeem line in 294 ten-second windows of 30 PC runs nor in any Ryujinx run (2026-11-25).
+    'banjo_renut_stream_redeem': 'false',
 }
 SHIPPED.update(LOGGED)
 # Katamari's own keys in the base's file (its hand natives and its DLC switch), not in this port.

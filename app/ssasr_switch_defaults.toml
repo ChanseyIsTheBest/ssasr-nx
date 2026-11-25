@@ -31,6 +31,9 @@ banjo_renut_smaa_after_ps = "2B45758E20AE9E6D"
 # command buffers (every draw immediate), so these two never run: the prompt's values, for the record.
 ultimate_renut_replay_inherit_same = false
 banjo_renut_tags_check = 256
+# No "banjo_renut_stream_redeem: N dynamic streams ..." line in 294 ten-second windows of 30 PC runs (the menus, the race
+# intro and the test drive) nor in any Ryujinx run: off, by the porting prompt's rule.
+banjo_renut_stream_redeem = false
 # Feeds only the 10 s report's libnx line (the player's settings have no log).
 switch_perf_count_calls = false
 gpu_plugin = ""
