@@ -19,6 +19,10 @@ param([string]$Name = "package", [string]$Build = "app\out\switch", [string]$Not
       [string]$Update = "", [string]$Dlc = "", [string]$Cache = "out\dksh1\deko3d_shaders.bin")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+# ssasr-nx (2026-11-26): run through the D:\ssasr-nx junction, the package went to D:\builds (the junction's parent):
+# the junction's target is the port's real folder, whose parent holds builds\.
+$rootItem = Get-Item -LiteralPath $root
+if ($rootItem.LinkType -eq "Junction" -or $rootItem.LinkType -eq "SymbolicLink") { $root = @($rootItem.Target)[0] }
 $free = (Get-PSDrive D).Free / 1GB
 if ($free -lt 2) { throw ("D: has {0:N1} GB free: not packaging (the request: stop and say so)" -f $free) }
 $b = Join-Path $root $Build
