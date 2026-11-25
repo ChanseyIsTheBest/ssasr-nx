@@ -451,6 +451,7 @@ bool SampleGridResolveOn();      // blur_renut_sample_grid_resolve (216, blur-nx
 bool SurfaceSizeGuardOn();       // blur_renut_surface_size_guard (217, blur-nx)
 bool WipeOverwrittenOn();        // blur_renut_wipe_overwritten (218, blur-nx)
 bool ResolveExpBiasOn();         // blur_renut_resolve_exp_bias (219, blur-nx)
+bool DepthSlicesOn();            // ssasr_renut_depth_slices (ssasr-nx): depth resolves into a stacked texture's slices
 bool EdramInheritOn();           // blur_renut_edram_inherit (220, blur-nx)
 bool MsSliceResolveOn();         // blur_renut_ms_slice_resolve (221, blur-nx)
 bool ScanOutHandOverOn();        // banjo_deko3d_scanout_handover (74)

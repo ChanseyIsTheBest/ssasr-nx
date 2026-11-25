@@ -780,6 +780,13 @@ REXCVAR_DEFINE_BOOL(blur_renut_wipe_overwritten, false, "Banjo/Renut",
                     "its tiles (exact tile spans). Blur clears its 640x360 view, draws the scene through the 1280x720 one "
                     "and resolves the 640x360 view: the wipe blackened the frame. Off: as vivapinata-nx wrote it")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// ssasr-nx (2026-11-25): render/draw.cpp ResolveStateLocked's depth resolve into a slice other than 0 of a stacked
+// destination (drawn into a 2D scratch and copied into the slice). Sonic & SEGA All-Stars Racing's shadow cascades 1
+// and 2 were never written without it ("Depth resolve into ... (level 0, slice 1) not done").
+REXCVAR_DEFINE_BOOL(ssasr_renut_depth_slices, true, "Banjo/Renut",
+                    "Depth resolves into a slice other than 0 of a stacked (array) texture, as the console does "
+                    "(shadow cascades); off: only slice 0, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(blur_renut_resolve_exp_bias, true, "Banjo/Renut",
                     "From blur-nx (2026-11-10, port 76; A/B 219): a colour resolve's exponent bias, as the console "
                     "applies it: the Resolve flags' top six bits (D3DRESOLVE_EXPONENTBIAS, signed; D3D puts them in "
@@ -2067,6 +2074,10 @@ bool WipeOverwrittenOn() {
 bool ResolveExpBiasOn() {
   static const bool on = REXCVAR_GET(blur_renut_resolve_exp_bias);
   return KeyOn<219>(on);
+}
+bool DepthSlicesOn() {
+  static const bool on = REXCVAR_GET(ssasr_renut_depth_slices);
+  return on;
 }
 // blur-nx (2026-11-11, port 76; its key 221): render/draw.cpp ResolveStateLocked's multisampled slice resolves.
 bool MsSliceResolveOn() {

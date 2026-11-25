@@ -322,3 +322,40 @@ audio library (0x82354D50-0x8238E278), so the writer is found at run time: `src/
 (`ssasr_diag_resample_nan`, off by default) wraps the resampler and logs the first entries with a NaN, infinite or
 huge rate or fraction with the object's words. tools/hang_dump.ps1 now also attaches a second time to the threads
 running in renut.exe for their registers and the code at the PC.
+
+**Since (11:20-11:30):** hang4 (400 s, the wrapper on) did not hang. rdc_pc1 (under RenderDoc) stopped at 45 s with
+the wrapper silent and the audio thread in another DSP routine (`sub_8237BE40`, 1,476 instructions of delay lines,
+probably the reverb) at the first attach and waiting at the second: that stop was the render thread inside NVIDIA's
+shader compiler (RenderDoc bypasses the driver's cache), not the game. So the resampler is not entered with a NaN; the
+NaN of hang2 / hang3 arises inside a call (a NaN sample or step from upstream DSP state), and the cause is still open.
+
+## Twelve shaders uam could not compile, and the do-while structuring (2026-11-25)
+
+The Switch shader step (tools/switch_shaders.ps1) died at 6,198 of 6,745 GLSL conversions when this session's process
+crashed, leaving five `uam.exe` (deko3d's compiler, run by tools/deko3d_shaders.py as a check) running for 30+ minutes
+at 5-13 GB each: 45 GB of commit memory on the shared PC (found and stopped at 11:12). With a time limit (120 s,
+`--uam-timeout`) the rest converted and **12 pixel shaders time out**: exactly the 12 of the game's 6,745 that
+XenosRecomp leaves as a `while (true) switch (pc)` state machine (15,700-24,700 GLSL lines each: SPIRV-Cross copies
+thousands of phi values per iteration). On the console the runtime compiles with the same uam, so a draw with one of them
+would never get its pipeline and could run the Switch out of memory. Each has two backward conditional jumps (do-while
+loops the compiler lowered to `cjmp`), which the structurizer rejected. XenosRecomp now structures a do-while closed by a
+backward conditional jump (`do { ... } while (jump condition);`, one back edge per head, the loop wholly inside its
+region; anything else still falls back): the 12 become 1,000-1,300 GLSL lines and uam compiles each in seconds (19-22 KB
+DKSH). No other shader changes (before, every shader with a backward jump fell back, and these 12 were all of them). None
+of the 12 is drawn in the test drive's frame (hang4's draw log); where the game uses them is not known yet.
+
+## The shadow cascades (2026-11-25, the user: "lighting and shaders are a bit skewed up on the pc build")
+
+The test drive's frame (hang4's draw log at 150 s): six 64x64 colour resolves, then three 1024x1024 **depth resolves
+into one stacked texture** (BACF28C0, slices 0, 1 and 2: the sun's shadow cascades), the 1280x720 scene (R8G8B8A8,
+written as colour x g_hdrScale), a 640x384 -> 320x192 -> 160x96 bloom chain, and the composite `ps 2B45758E20AE9E6D`
+(three bloom levels, saturation, contrast, brightness, the scene x2, g_toneMapControls), then two full-screen copies and
+the HUD. The scene's pixel shaders take a shadow term from the stacked texture (`g_ShadowmapSampler`, 3D fetches).
+Renut drew only level 0 slice 0 of a depth resolve ("Depth resolve into BACF28C0 (level 0, slice 1/2) not done"), so the
+far cascades held nothing and everything past the near cascade was lit wrongly (the captures: the car's shadow, no
+shadows from distant palms or columns). Fixed in render/draw.cpp (`ssasr_renut_depth_slices`, on; off restores the old
+behaviour): a resolve into slice N > 0 is drawn into a 2D scratch of the destination's size
+(`GetDepthSliceScratchLocked`, render/textures.cpp) and its float image copied into the slice (the words of slices > 0
+are not kept; the shadow compare reads the float; deko3d's depth hand-over already excludes stacked destinations).
+Not changed: the game's own display gamma ramp (`banjo_renut_game_gamma`, off in the base) would darken the midtones as
+the 360's display does; turning it on changes the picture, so it is the user's decision (to be measured on this game).

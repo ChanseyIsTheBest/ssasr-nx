@@ -17593,7 +17593,40 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
               ? hb_rs.Time([&] { return GetDepthResolveTextureLocked(dest_texture_va, surface->scale, dest_format); })
               : nullptr;
       ClearRect src;
-      if (!dest) {
+      // ssasr-nx (2026-11-25, ssasr_renut_depth_slices): a depth resolve into a slice other than 0 of a stacked
+      // destination (Sonic & SEGA All-Stars Racing's three shadow cascades, slices 0-2 of one 1024x1024 texture, every
+      // frame): drawn into a 2D scratch of the destination's size (its float image; the words of a slice other than 0
+      // are not kept: the shadow compare reads the float), then copied into the slice. Before, slices 1 and 2 were never
+      // written and the scene's far shadow lookups read nothing.
+      bool slice_done = false;
+      if (!dest && dest_level == 0 && dest_slice != 0 && banjo::renut_gpu::DepthSlicesOn()) {
+        HostTexture *stacked =
+            hb_rs.Time([&] { return GetDepthResolveTextureLocked(dest_texture_va, surface->scale, dest_format); });
+        if (stacked && stacked->stacked && dest_slice < stacked->depth && fit(stacked, src)) {
+          if (HostTexture *scratch = GetDepthSliceScratchLocked(*stacked);
+              scratch && ResolveDepth(surface, scratch, src, dest_x, dest_y, false)) {
+            const plume::RenderRect r = ScaleRect(
+                plume::RenderRect(dest_x, dest_y, dest_x + (src.x2 - src.x1), dest_y + (src.y2 - src.y1)),
+                surface->scale);
+            const plume::RenderBox box(r.left, r.top, r.right, r.bottom);
+            TransitionTextureLocked(scratch, plume::RenderTextureLayout::COPY_SOURCE);
+            TransitionTextureLocked(stacked, plume::RenderTextureLayout::COPY_DEST);
+            cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(stacked->texture.get(), 0, dest_slice),
+                                   plume::RenderTextureCopyLocation::Subresource(scratch->texture.get()), r.left,
+                                   r.top, 0, &box);
+            TransitionTextureLocked(stacked, plume::RenderTextureLayout::SHADER_READ);
+            stacked->resolve_signature = 0;  // slice 0's skip must not take this resolve for its own
+            slice_done = true;
+            static uint32_t slices_logged = 0;
+            if (LogLimited(slices_logged, 2))
+              RGPU_INFO("[renut] depth resolve into {:08X} slice {} of {} drawn (ssasr_renut_depth_slices)",
+                        dest_texture_va, dest_slice, stacked->depth);
+          }
+        }
+      }
+      if (slice_done) {
+        // done above
+      } else if (!dest) {
         if (LogLimited(depth_logged, 2)) {
           RGPU_WARN("Depth resolve into {:08X} (level {}, slice {}) not done", dest_texture_va,
                     dest_level, dest_slice);

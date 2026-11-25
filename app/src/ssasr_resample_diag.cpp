@@ -25,6 +25,15 @@
 REXCVAR_DEFINE_BOOL(ssasr_diag_resample_nan, false, "SSASR/Diagnostics",
                     "Log the game's resampler (sub_82374AA0) being entered with a NaN, infinite or huge rate or "
                     "position, with its voice object's words (the audio-thread hang)");
+// ssasr-nx (2026-11-25, light1: the state's rate was NaN at entry, the object XAudio2's sample-rate converter, whose
+// frequency ratio fields +0x58..+0x64 held 1.0, 1/1024, 2.0 and NaN): the guard. A NaN, infinite or huge rate at
+// entry becomes 1.0 and such a fraction 0, so the call resamples at the plain rate instead of looping for good with the
+// audio lock held (the main thread then waits on it: the game froze in about half the PC runs under load). The Xenon
+// never feeds the converter a NaN (the game does not freeze there), so with correct input the guard never acts; each
+// time it does is logged (the first 16, then every power of two).
+REXCVAR_DEFINE_BOOL(ssasr_resample_nan_guard, true, "SSASR/Fixes",
+                    "The game's resampler (sub_82374AA0) is given 1.0 for a NaN, infinite or huge rate (and 0 for such "
+                    "a position) instead of looping for good: the audio-thread freeze");
 
 namespace {
 
@@ -44,6 +53,12 @@ bool Bad(float f) { return !std::isfinite(f) || std::fabs(f) >= 16777216.0f; }
 
 std::atomic<uint32_t> g_logged{0};
 std::atomic<uint64_t> g_calls{0};
+std::atomic<uint64_t> g_guarded{0};
+
+void PutGuestU32(uint8_t* base, uint32_t address, uint32_t value) {
+  value = __builtin_bswap32(value);
+  std::memcpy(base + address, &value, 4);
+}
 
 }  // namespace
 
@@ -65,6 +80,23 @@ REX_HOOK_RAW(sub_82374AA0) {
       REXLOG_ERROR("[ssasr diag] resampler sub_82374AA0 entered with rate {} ({:08X}) and position fraction {} "
                    "({:08X}) at call {}; voice object {:08X}, state {:08X}, LR {:08X}; the object's words:{}",
                    rate, rate_bits, frac, frac_bits, n, object, state, uint32_t(ctx.lr), words);
+    }
+  }
+  static const bool guard = REXCVAR_GET(ssasr_resample_nan_guard);
+  if (guard) {
+    const uint32_t state = ctx.r3.u32;
+    const uint32_t rate_bits = GuestU32(base, state + 16);
+    const uint32_t frac_bits = GuestU32(base, state + 12);
+    const bool bad_rate = Bad(AsFloat(rate_bits)), bad_frac = Bad(AsFloat(frac_bits));
+    if (bad_rate || bad_frac) [[unlikely]] {
+      if (bad_rate)
+        PutGuestU32(base, state + 16, 0x3F800000u);  // 1.0f
+      if (bad_frac)
+        PutGuestU32(base, state + 12, 0u);
+      const uint64_t g = g_guarded.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (g <= 16 || (g & (g - 1)) == 0)
+        REXLOG_WARN("[ssasr] resampler guard (ssasr_resample_nan_guard): rate {:08X} / fraction {:08X} at voice state "
+                    "{:08X} given 1.0 / 0 ({} so far)", rate_bits, frac_bits, state, g);
     }
   }
   __imp__sub_82374AA0(ctx, base);
