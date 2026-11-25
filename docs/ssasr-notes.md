@@ -507,3 +507,21 @@ translation is in these pictures). The console decides; the PC build is right th
   acted 25 times (the PC: 1-2 a run), the rate 0xFFC00000, five to seven voices at the same moment each time: one value
   all the 3D voices share goes NaN (the listener's velocity in the Doppler factor, a zero time step, ...). The guard
   keeps the game running; the origin is still open (the Switch's one flush mode may add to it: CG-13).
+
+## A full race (2026-11-25, 17:12, race1)
+
+tools/ssasr_race_script.txt (the test-drive script, then `200:START` to leave the test drive, A every 4 s through the
+menus, `300:RT@400` and A every 8 s; `--input_script_sticks=110`): the licence screen ("go for a test drive again any
+time"), the mode menu (Missions / Grand Prix / Single Race: A takes Grand Prix), racer select (Sonic), the Chao Cup's
+track list, race 1's intro (Seaside Hill, Whale Lagoon), then the race itself with 8 racers, the HUD (position, lap,
+the racer bar) and lap 2 of 3 by 405 s (out/race1_sheet.jpg). The picture is right throughout (the stands' shadows,
+the waterfalls behind the roofs, the lap-time pop-up). The script drives blind, so the car finishes last and the race's
+end was not reached.
+
+- The log keys over the race windows agree with the test drive's: no stream-redeem line (banjo_renut_stream_redeem
+  stays false), up to 727 inert draws skipped a window (sasrt_gpu_skip_inert_draws stays true), SMAA after the
+  composite in every gameplay window.
+- The resampler guard acted 28 times in this run (the test drive: 1-2 a run): with eight cars the NaN pitch is common,
+  so the guard matters in every race. Its hits do not line up with the clock's cut-out gaps (emu_rc1: the bursts fall
+  between them), so a zero time step from the clock is not the cause; a car's own velocity term (a respawn's jump, a
+  Doppler factor past the speed of sound) is the next thing to read.
