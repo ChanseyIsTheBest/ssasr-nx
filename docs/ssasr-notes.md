@@ -451,3 +451,8 @@ many frames are drawn only in a diagonal half or a corner, or are black under th
   banjo_deko3d_draw_resolves = false: most frames right (the race intro, the test drive), one diagonal frame left.
 Open: which shaders Ryujinx fails to translate, and whether any of it happens on the console (the emulator's own
 translation is in these pictures). The console decides; the PC build is right throughout.
+- Which shaders: 55 of this game's vertex shaders read vertex data from memory through a storage buffer
+  (`layout(binding = 15) readonly buffer type_ByteAddressBuffer`: the vertex formats the input assembler cannot take)
+  and 3 write one (memexport, binding 14). On deko3d a storage buffer is a global-memory access whose address the
+  emulator must trace to a buffer; ilomilo-nx has no such shaders (0 warnings), so the 74 failed loads are most likely
+  these, reading 0 in Ryujinx. To check on the console (the user's), not decidable here.
