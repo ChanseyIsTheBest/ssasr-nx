@@ -129,6 +129,12 @@ struct HostTexture {
   // 'resolves' counts the resolves into it.
   std::unique_ptr<HostTexture> words;  // a bare target: texture and layout
   std::unique_ptr<plume::RenderFramebuffer> depth_framebuffer;
+  // ssasr-nx (2026-11-26, ssasr_depth_slice_direct): a stacked depth resolve destination's framebuffers for its slices
+  // other than 0 (a view of that layer of 'texture', and 'words'), made at the first resolve into each; 'slice_images'
+  // the two images they were made over (made again if either changes).
+  std::vector<std::unique_ptr<plume::RenderTextureView>> slice_views;
+  std::vector<std::unique_ptr<plume::RenderFramebuffer>> slice_framebuffers;
+  const plume::RenderTexture *slice_images[2] = {};
   // banjo-nx (2026-10-18): a resolve destination as the target of DrawResolveCopy (draw.cpp), made at its first one.
   std::unique_ptr<plume::RenderFramebuffer> copy_framebuffer;
   uint64_t resolves = 0;

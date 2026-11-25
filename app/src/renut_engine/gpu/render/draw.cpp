@@ -16298,8 +16298,10 @@ void ClearTargets(const Targets &t, u32 flags, const plume::RenderRect &rect, co
 // Depth resolve (shaders/host/depth_resolve.hlsli): 'src' of the depth target
 // to ('dest_x', 'dest_y') of the destination and of its guest words, in guest
 // pixels (the destination is of the surface's scale).
+// ssasr-nx (2026-11-26): 'slice_fb', a framebuffer over one layer of dest's texture (ssasr_depth_slice_direct), drawn
+// into instead of dest->depth_framebuffer; dest's own transitions and size as for any resolve into it.
 bool ResolveDepth(HostSurface *surface, HostTexture *dest, const ClearRect &src, i32 dest_x,
-                  i32 dest_y, bool words = true) {
+                  i32 dest_y, bool words = true, plume::RenderFramebuffer *slice_fb = nullptr) {
   const RenderScale scale = surface->scale;
   auto &s = State();
   const uint32_t variant = surface->samples != plume::RenderSampleCount::COUNT_1 ? 1 : 0;
@@ -16323,7 +16325,7 @@ bool ResolveDepth(HostSurface *surface, HostTexture *dest, const ClearRect &src,
     gpu_profile::Mark(s, SasrtResolvePartLabel(surface, 1));
     gpu_profile::CountDraw(s, SasrtResolvePartLabel(surface, 1));  // its resolves a frame
   }
-  cmd->setFramebuffer(dest->depth_framebuffer.get());
+  cmd->setFramebuffer(slice_fb ? slice_fb : dest->depth_framebuffer.get());
   // Pixel coordinates are destination texels.
   cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(dest->alloc_width),
                                           float(dest->alloc_height)));
@@ -16386,6 +16388,53 @@ bool ResolveDepth(HostSurface *surface, HostTexture *dest, const ClearRect &src,
   g_bound.layout = false;
   g_bound.viewport_set = false;
   return true;
+}
+
+// ssasr-nx (2026-11-26, the user's GPU goal; A/B 301): a depth resolve into slice k > 0 of a stacked destination (this
+// game's shadow cascades 1 and 2, every frame) drawn straight into that layer, through a framebuffer over a one-layer
+// view of the destination and its words target, instead of into a 2D scratch then copied into the slice
+// (ssasr_renut_depth_slices' first way: a second 1024x1024 float image written and copied, per cascade). The same
+// shader on the same depth writes the same floats into the same layer the copy filled. deko3d only (the PC keeps the
+// scratch); off, or in the A/B's off half: the scratch.
+REXCVAR_DEFINE_BOOL(ssasr_depth_slice_direct, true, "SSASR/GPU",
+                    "deko3d renderer: a depth resolve into a stacked texture's slice other than 0 (the shadow cascades "
+                    "1 and 2) drawn straight into that layer, not into a scratch image then copied (same floats; A/B "
+                    "301). false: the scratch and the copy")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool SsasrDepthSliceDirectOn() {
+  static const bool on = REXCVAR_GET(ssasr_depth_slice_direct) && IsDeko3D();
+  return on && banjo::renut_gpu::g_ab_off_plain != 301;
+}
+uint64_t g_ssasr_slice_direct = 0;  // resolves drawn so (the slice log line)
+plume::RenderFramebuffer *DepthSliceFramebufferLocked(HostTexture &t, uint32_t slice) {
+  if (!t.texture || !t.words || !t.words->texture || slice == 0 || slice >= t.depth)
+    return nullptr;
+  if (t.slice_images[0] != t.texture.get() || t.slice_images[1] != t.words->texture.get()) {
+    t.slice_framebuffers.clear();
+    t.slice_views.clear();
+    t.slice_images[0] = t.texture.get();
+    t.slice_images[1] = t.words->texture.get();
+  }
+  if (t.slice_framebuffers.size() < t.depth) {
+    t.slice_framebuffers.resize(t.depth);
+    t.slice_views.resize(t.depth);
+  }
+  if (!t.slice_framebuffers[slice]) {
+    plume::RenderTextureViewDesc vd = plume::RenderTextureViewDesc::Texture2D(t.host_format);
+    vd.arrayIndex = slice;
+    vd.arraySize = 1;
+    vd.mipSlice = 0;
+    vd.mipLevels = 1;
+    t.slice_views[slice] = t.texture->createTextureView(vd);
+    if (!t.slice_views[slice])
+      return nullptr;
+    const plume::RenderTexture *targets[2] = {t.texture.get(), t.words->texture.get()};
+    const plume::RenderTextureView *views[2] = {t.slice_views[slice].get(), nullptr};
+    plume::RenderFramebufferDesc desc(targets, 2);
+    desc.colorAttachmentViews = views;
+    t.slice_framebuffers[slice] = Video::Device()->createFramebuffer(desc);
+  }
+  return t.slice_framebuffers[slice].get();
 }
 
 // ---------------------------------------------------------------------------
@@ -17624,7 +17673,26 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
         HostTexture *stacked =
             hb_rs.Time([&] { return GetDepthResolveTextureLocked(dest_texture_va, surface->scale, dest_format); });
         if (stacked && stacked->stacked && dest_slice < stacked->depth && fit(stacked, src)) {
-          if (HostTexture *scratch = GetDepthSliceScratchLocked(*stacked);
+          // ssasr-nx (2026-11-26, ssasr_depth_slice_direct, A/B 301): straight into the layer.
+          // Single-sampled, with the float-only pipeline (which masks the words target): the words target over the
+          // layer's framebuffer is the destination's own (slice 0's words), never written here.
+          if (SsasrDepthSliceDirectOn() && surface->samples == plume::RenderSampleCount::COUNT_1 &&
+              State().depth_resolve_float_pipeline[0]) {
+            if (plume::RenderFramebuffer *fb = DepthSliceFramebufferLocked(*stacked, dest_slice);
+                fb && ResolveDepth(surface, stacked, src, dest_x, dest_y, false, fb)) {
+              stacked->resolve_signature = 0;  // slice 0's skip must not take this resolve for its own
+              slice_done = true;
+              ++g_ssasr_slice_direct;
+              static uint32_t direct_logged = 0;
+              if (LogLimited(direct_logged, 2))
+                RGPU_INFO("[renut] depth resolve into {:08X} slice {} of {} drawn into the layer "
+                          "(ssasr_depth_slice_direct; {} so far)",
+                          dest_texture_va, dest_slice, stacked->depth, g_ssasr_slice_direct);
+            }
+          }
+          if (slice_done) {
+            // drawn into the layer above
+          } else if (HostTexture *scratch = GetDepthSliceScratchLocked(*stacked);
               scratch && ResolveDepth(surface, scratch, src, dest_x, dest_y, false)) {
             const plume::RenderRect r = ScaleRect(
                 plume::RenderRect(dest_x, dest_y, dest_x + (src.x2 - src.x1), dest_y + (src.y2 - src.y1)),

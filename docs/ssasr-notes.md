@@ -762,3 +762,24 @@ about 200 stages, the race's heaviest shaders among them, drew generic code from
 - The race renders right (captures at 15 s steps: shadows, track, HUD, lap 2 by 340 s).
 - out/dksh3: the same build again with this run's pipeline list, its misses and the emulator SD's cache (with those
   251 compiles) merged.
+
+### rc3 (00:17): `D:\sonic & sega all star racing\builds\2026-11-26_0017_rc3`
+
+The 23:54 NRO (md5 48a09a13), out/dksh3's cache (19,336 variants) and its index, the shipped toml. The package
+script first put it in D:\builds (run through the D:\ssasr-nx junction, whose parent is D:\); moved, and the script
+now resolves the junction. The empty D:\builds it made is left (the shell refuses to remove a folder at the drive's root).
+
+### More items (each its own key, on, with an in-run A/B target for the console)
+
+4. **`ssasr_depth_slice_direct`** (A/B 301; render/draw.cpp): the depth resolves into slices 1 and 2 of the stacked
+   shadow texture (this game's cascades 1 and 2, every frame) draw straight into that layer, through a framebuffer
+   over a one-layer view of the destination (HostTexture::slice_framebuffers), instead of into a 2D scratch then
+   copied into the slice: per cascade one 1024x1024 float image written and one copy less. The same shader on the same
+   depth writes the same floats into the layer the copy filled. deko3d only, single-sampled, with the float-only
+   pipeline (the words target over the layer's framebuffer is slice 0's own and is write-masked). NRO 00:24 (md5
+   435b5c78).
+   Ryujinx (emu_slice1, the race with the draw log): "depth resolve into BACF28C0 slice 1 of 4 drawn into the layer",
+   slice 2 the same; the mid and far shadows on the whole frames are there and shaped as before (the palm and fence
+   shadows on the track at 363 s, the stands' roof at 272 s): a layer the views missed would leave them out.
+- Looked at and left: the shadow maps as D32F without stencil (sasrt-nx's item 68): draws use the 1024x1024 target's
+  stencil here ("[formats] stencil used by a draw"), so not provably the same.
