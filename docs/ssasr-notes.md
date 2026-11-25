@@ -630,3 +630,12 @@ coded picture's planes. The game's own player, timing, audio and colour conversi
   captured intro frame is the movie in its colours (out/hevc_movie_ryujinx.jpg).
 - The PC rebooted at 19:58 in the middle of an emulator run; the emulator SD's game_root junction and folder index had
   already been put back (checked after), and the run was repeated.
+
+**The copies on ARM (emu_guard1, 21:46, Ryujinx):** a guard build of the Switch NRO (the copies hooked with their
+logged forms, SASRT_HOT_GUARD_FORMS on, IN_PLACE off; its folder in the session's scratch space on C: to spare D:,
+configured through the D:\ssasr-nx junction) with the dense guard (every call for the first 4,000 of each thread,
+then 1 in 16) and the reverb's copy off, through the test-drive script: 242 of the 313 copies reached, 1,868,279 calls
+compared (the aarch64-compiled copy against the aarch64-compiled original, registers and every byte written), 0
+differences (1 differed once and not when repeated); the game kept to its script to the end (362 s). With the PC's
+128 M calls through a race this covers both compilers; the 71 copies neither run reached are the race-only and rare
+ones (the race in Ryujinx goes another menu path).
