@@ -1102,3 +1102,51 @@ a NaN), the engine constants 108,436 / 11,415, the samplers 1,947 / 2,058 and 7,
 sub_82508480 (it always reaches a real call: its stores up to it compared, the same in every case); memcpy 4,738 on ARM.
 Natives on: 13 (the reverb, memcpy, the trail; the ten above). Written and off: the derived-matrix cache and the
 transform builder (NaN signs on ARM).
+
+## rc9's race on the console (2026-11-26, 15:10-15:21; the user: "give me a performance breakdown of the race")
+
+The run: rc9 (the 13 natives), handheld, stock clocks (CPU 1020 / GPU 460.8 / memory 1600 MHz, the user put them back
+before the run; the overlay showed them), the shipped settings. Single Player, Grand Prix, Sonic, Beginner, the Chao
+Cup, Seaside Hill with 8 racers; the track's intro waits for Continue (pressed; rc7's run had it pressed before the
+drive), then tools/console_drive.py held the accelerator 200 s (15:16:02-15:19:23), driving blind as before: this run
+reached lap 3 of 3, rc7's lap 2, so the two races did not see the same parts of the track (draws a frame: 1,014 here
+against 970). Logs in out/console_runs/natives1 (rex_profile.log, renut_008.log, renut_rc9.map, fn_cmp_full.txt).
+Windows: rc9's 24-43 of both logs (the drive), rc7's 19-38 (out/console_runs/gpu1, as before).
+
+| the race (20 windows of 10 s)              | rc7 (copies)       | rc9 (13 natives)   |
+|--------------------------------------------|--------------------|--------------------|
+| game fps (renut: frames over time)         | 34.1 (29.3 ms)     | 33.4 (30.0 ms)     |
+| game fps (the profiler: window mean)       | 36.4               | 35.8               |
+| windows, fps                               | 19.2-44.9          | 19.3-47.2          |
+| 1 % low (window mean / worst window)       | 19.7 / 9.4 fps     | 21.2 / 13.0 fps    |
+| 99th percentile frame (window mean)        | 49.5 ms            | 47.1 ms            |
+| longest frame                              | 191.5 ms           | 131.9 ms           |
+| GPU a frame (frame-weighted; windows)      | 24.1 ms; 19.3-30.9 | 25.0 ms; 20.9-29.6 |
+| render thread a frame (frame-weighted)     | 15.0 ms            | 15.9 ms            |
+| main thread busy (of a core)               | 96.9 %             | 92.7 %             |
+| main thread CPU a frame                    | 26.61 ms           | 25.93 ms           |
+|   of it game code                          | 21.24 ms           | 20.53 ms           |
+|   of it the renderer's front end           | 3.97 ms            | 4.21 ms            |
+| audio mix thread CPU a frame               | 10.38 ms           | 9.01 ms            |
+|   of it the reverb sub_8237BE40            | 6.45 ms            | 4.39 ms (native)   |
+| render thread CPU a frame (profiler)       | 17.53 ms           | 18.22 ms           |
+| XMA decoder CPU a frame                    | 3.76 ms            | 4.48 ms            |
+| CPU total (of 400 %)                       | 215 %              | 209 %              |
+| game thread's waits for the renderer       | 4.1 %              | 5.5 %              |
+
+What the natives did: the reverb -2.06 ms a frame (-32 %, the audio thread), the trail -0.57 (-50 %); small cuts in
+one sampler (0.32 -> 0.24), the culling loop (0.25 -> 0.21) and sub_825405D8 (0.18 -> 0.12); the engine constants
+1.24 -> 1.20, the other sampler 0.38 -> 0.40, the matrix builder 0.69 -> 0.80 and the object preparation 0.60 -> 0.67
+(no gain seen there, on a different stretch of track); the inverse array's generated original still runs 0.12 ms a
+frame (the arrays with a NaN go to it, by design). Per-function numbers past those shift: in rc9 two of the new bulk copies (sub_824568C8,
+sub_8246AC00: rc7 ran them as generated code) take in their callees' copies (sub_82637F18, sub_826380C8, sub_824565D8,
+the sub_8212E6xx-EBxx tree helpers: gone from the profile), so their own time rose (0.28 -> 0.93, 0.28 -> 0.85) and
+the callees' fell; the main thread's game code as a whole: 21.24 -> 20.53 ms a frame (-0.71, -3 %) on a heavier
+stretch of track (draws +4.5 %).
+
+Why the frame rate did not move: the main thread is busy 93 % of a core or more in 16 of the 20 windows and the game
+thread waits for the renderer 5.5 % of the time: the race is the main thread's. In the four windows under 30 fps
+(both runs) the main thread spends 37.9 ms a frame (rc7 37.8), with the render thread at 21-32 ms and the GPU at
+25-30 ms behind it: a 30 fps floor needs the main thread's heavy-window frame cut by about 5 ms, and the render
+thread's and GPU's close to it too. The natives' 0.7 ms on the main thread and 2 ms on the audio thread (which shares
+cores 0-2 with it) are real and measured; they are a few per cent of the main thread's 26-38 ms.

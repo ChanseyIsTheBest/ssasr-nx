@@ -141,3 +141,11 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   other sign (taken out). Checked on the PC (201.9 M calls, 0 differences; the reverb 25,531, memcpy 427,387, the trail
   57,344 passes) and on ARM in Ryujinx (the reverb 18,746, memcpy 6,778, 0 differences). Commit ccc6ef48; rc8
   (builds/2026-11-26_1053_rc8, NRO md5 eade0aff...). The console has not answered since: the race test waits for it.
+- 2026-11-26 11:15-15:21, ten more natives on the main thread (the user: "can I have 10 more hand natives before testing
+  on console again on the main game thread"): the tree lookup, the transform array inverse, and eight from their
+  copies by tools/ssasr_native_gen.py; the derived-matrix cache and a transform builder written and off (a NaN's sign
+  on ARM). Checked on the PC and in Ryujinx's ARM guard: 0 differences. Commit 243c2322; rc9
+  (builds/2026-11-26_1455_rc9, NRO md5 f03c4775...). On the console (15:10-15:21, stock clocks, the 8-car Seaside
+  Hill race, 200 s): 33.4 fps (rc7 34.1, a different stretch of track: lap 3 reached against lap 2), 1 % lows
+  21.2 fps (19.7), GPU 25.0 ms (24.1), main thread 25.93 ms of CPU a frame (26.61), the reverb 4.39 ms (6.45). The
+  main thread is still the race's limit (busy 93 % or more in 16 of 20 windows). docs/ssasr-notes.md has the table.
