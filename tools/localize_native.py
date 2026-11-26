@@ -1551,9 +1551,27 @@ def localize(index, hooks, reach, root, what, opts, out_dir, quiet=False, hand=N
     # The registers the hand-written natives in this header leave as they found them where the original changes them.
     hand_members = [m for m in members if m in hand]
     skip = set()
+
+    def tree_written(m):
+        """ssasr-nx (2026-11-26): what m and everything it calls write. A native stands in for m's whole call tree
+        unless it calls guest functions itself (hand.txt calls=), so the registers its callees leave are the
+        original's too (this game's memcpy: its 128-byte misaligned helper sub_82171AE0 leaves v1-v9, which the
+        native does not reproduce; the guard compared them and stopped the native at its first such call)."""
+        if hand[m].get('calls'):
+            return set(funcs[m]['written'])
+        seen, stack, out = set(), [m], set()
+        while stack:
+            n = stack.pop()
+            if n in seen or n not in funcs:
+                continue
+            seen.add(n)
+            out |= set(funcs[n]['written'])
+            stack.extend(base_name(c) for c in funcs[n]['callees'] if base_name(c))
+        return out
+
     for m in hand_members:
         if not hand[m].get('inexact'):
-            skip |= set(funcs[m]['written']) - hand[m]['exact']
+            skip |= tree_written(m) - hand[m]['exact']
     # sasrt-nx (2026-11-11, port 74; its idea 37): the registers the hook may leave different from the original: those
     # dead after the root returns (its LiveOut). A member's dropped write-back of a register live after the root is
     # rewritten before the root's exit (or LiveOut would have kept it): still compared (sasrt-nx's round A audit,

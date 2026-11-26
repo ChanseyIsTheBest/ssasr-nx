@@ -1,3 +1,6 @@
 # ssasr-nx: the localized native copies (tools/localize_native.py --list; banjo-nx's method, docs/enhancements.md
 # "Localized copies"; the base's docs/optimising-functions.md). A line is "<address> [options] <what>". The hooks of
 # the hand-written natives (hand.txt) come first. Empty until this game's own profiles (Katamari's list removed).
+8237BE40 the game's reverb: the hand-written native of hand.txt in front of its copy (moved from localized_bulk.txt)
+8262A918 the trail vertex writer (1.14 ms a frame on the main thread in rc7's race; its hand-written native in hand.txt)
+8216F670 this game's XDK memcpy (VMX; its hand-written native in hand.txt; moved from localized_bulk.txt)

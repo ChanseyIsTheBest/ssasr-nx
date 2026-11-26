@@ -6,3 +6,16 @@
 #
 # Empty: a hand-written native needs console profile data past the guide's gate (docs/optimising-functions.md, "The
 # gate"); a PC or Ryujinx profile never qualifies. Katamari's natives were removed from this list.
+
+# ssasr-nx (2026-11-26, the user: "give every function 0.9ms or over a hand written native"). Evidence: rc7's console
+# race (out/console_runs/gpu1/rex_profile_race.log, windows 19-38): 6.45 ms a game frame, 62 % of the audio thread;
+# the samples (hotpcs_8237BE40.txt) spread over the copy's field and index reloads, its byte swaps and card marks: the
+# loop reloads 327 fields, 104 stack slots and stores 143 fields a sample around 62 buffer loads.
+8237BE40 exact=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,r1,r3,r5,r6,r7,r8,r9,r10 calls=82377080,823769D8
+# ssasr-nx (2026-11-26): this game's XDK memcpy, in front of its copy everywhere (sixteen calls a draw from the engine
+# constants, sub_82468C28: 1.24 ms a frame on the main thread in rc7's race, its hottest samples in the inlined memcpy's
+# 128-byte loop: dcbz, two byte swaps of each vector, a card mark at each store).
+8216F670 exact=r1,r3
+# ssasr-nx (2026-11-26): the trail vertex writer (1.14 ms a frame on the main thread in rc7's race; its samples on the
+# loop's stvewx stores and reloads), app/generated/hot/ssasr_trail.h from tools/ssasr_trail_native.py.
+8262A918 exact=r1 calls=8212D520,82156AC0,__restvmx_121,__savevmx_121

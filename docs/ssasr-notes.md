@@ -904,3 +904,102 @@ luminance the CPU reads); the HUD (61 draws); the final resolve. Barriers per ra
 28 full, 48 fragment, 15 primitive; 10 buffer copies; 657 draws. The resolves already copy only their rects: nothing
 there to take but the cascades' slice copies (item 4) and the blanking resolve (one 1280x720 copy of a cleared target,
 ~0.1 ms, left).
+
+## Machine copies of every profiled function, and hand-written natives (2026-11-26, 08:10 on; the user: "please give
+## every profiled function a machine copy if it doesn't have one already give every function 0.9ms or over a hand
+## writte native", "with the hand natives do not ivve up", then "I don't want to test on console until you finish the
+## natives for evertyhign 0.9ms or over try and do them all in one match and then test")
+
+**Machine copies: 313 -> 1,012.** Every function the profiles sampled that the copier takes (699 more; the
+emulator profiles and rc7's console race). The PC guard through the race script (verify_race3, 08:32-08:40, 450 s,
+the dense guard: every call of the first 4,000 a thread, then every call; the reverb's hook off as before): 928 of
+the 1,012 reached, 226,406,796 calls compared with the generated originals, **0 differences** (13 differed once and
+not when repeated: another thread changing the inputs between the guard's two runs). The race ran to lap 3.
+
+**The functions at 0.9 ms a frame or more** (rc7's console race, windows 19-38, ms of a game frame on their thread):
+the reverb sub_8237BE40 6.45 (audio thread), sub_82468C28 1.24 and sub_8262A918 1.14 (main thread). The others at or
+over 0.9 ms are host code, already native C++: Renut's FastDrawLocked 2.70, PushFloatConstants 1.32, CaptureDelta
+1.12, FillTextures 0.96 (render thread and the main thread's capture), FFmpeg's wmapro decode_frame 0.97 (the XMA
+decoder thread).
+
+**The natives** (app/src/cpu/hot/hand.txt; each its own key, on by default; each falls back to its copy when its
+checks fail; the two big ones are made from their copies' text by a script, the guide's method, so everything outside
+the change is the copy by construction and post_codegen.py makes them again after every codegen; being the copies' game
+code they are generated files in app/generated/hot, never committed: the scripts are):
+
+- **sub_8237BE40, the reverb** (ssasr_hand_reverb; tools/ssasr_reverb_native.py -> app/generated/hot/ssasr_reverb.h).
+  A network of 45 delay lines in one 380 KB object (multi-tap delays, allpasses, combs, one-pole filters), stereo in
+  (two streams, 8 bytes a sample), six channels out (24 bytes a sample). Its loop is 1,116 instructions a sample; a
+  sample's work in the copy: 327 loads of the object's fields (indices, gains, last outputs), 104 loads of the 61
+  pointers the compiler spilled to the stack, 143 field stores, 15 stack stores, 92 card marks, around 62 buffer
+  loads and 36 buffer stores (the console's samples spread over the copy's 11,000 ARM instructions, the hottest on
+  index loads). The native is the copy's function with a second loop in which the 255 fields and 98 stack words that
+  no buffer access can reach are locals, loaded once a block and stored once (noted, cards marked); every float
+  operation, buffer access and register is the copy's own statement. The script proves from the copy's text that
+  every fixed-register address is a fixed offset of the object or the frame (a fixpoint over the loop), that every
+  buffer access is base + (index << 2) inside [base, base + mask + 4) with the index masked or a field the loop only
+  stores masked (or, for ten two-word state selectors, a field it never stores, checked < 2), and that no field it
+  makes local is in a buffer's range. Checked at each block: the 69 index fields within their masks, the three
+  streams and the object's span and the frame clear of each other (the physical views compared as physical). Not the
+  copy's: another thread changing a gain in the middle of a block (taken at the next block).
+- **sub_82468C28, the engine constants** (1.24 ms): its own statements are the per-draw constant writes (a list of
+  parameter IDs, each a few loads and stores, the dirty bits) that the copy already keeps in registers; the removable
+  cost in its samples is in its sixteen memcpy calls a draw (the 128-byte loop: dcbz of the destination line, each
+  vector byte-swapped when loaded and again when stored, a card at every store). So its native is the native of this
+  game's memcpy, sub_8216F670 (ssasr_hand_memcpy, in banjo_hand_natives.h), which localize_native.py puts in front of
+  each of those sixteen calls inside sub_82468C28's copy (and of memcpy's copy in four other copies and its own hook).
+  Not Banjo's memcpy native: this XDK build makes a 176-byte frame (the back chain; for 16 bytes or more the lvsl of
+  the source's alignment at (r1 - 80) & ~15) and its byte tail counts down by a word it loads (0x826603E4, 1). The
+  native copies the bytes guest order to guest order, writes those two frame words as the original does, marks the
+  destination's cards once; it declines overlapping ranges (the original's dcbz and forward copy would differ), a
+  range over the frame, a range leaving one view of memory, and a step word other than 1.
+- **sub_8262A918, the trail vertex writer** (ssasr_hand_trail; tools/ssasr_trail_native.py ->
+  app/generated/hot/ssasr_trail.h). Not a copy before (the bulk merge's profiles had too few samples); now a copy of its
+  own (localized.txt) with its native in front. Two 52-byte vertices a trail point into the vertex buffer it locks. The
+  loop's 18 stvewx a point store splatted vectors (each picking its lane from the address at run time, a card mark at
+  each), the point's tangent vector is loaded six times (a store might alias it), and the rings' fields and three
+  stack words are reloaded at every point. The native's loop stores lane 0 of each splat, takes the five reloads from
+  the first load, loads the nine words once, and marks each point's 104 bytes' cards once; every register is the
+  copy's own statement. Checked at each pass: r20 = 4, r21 = 8, r9 = r11 + 12, r8 = r11 + 24, r11 4-aligned, the
+  rings' indices below their sizes, the vertices one stretch clear of the point records, the flags, the ring header
+  and the frame's words.
+
+**Checked on the PC (2026-11-26, 09:40-10:20):**
+- verify_natives_a (the race script, the dense guard, the reverb's hook off, all 1,010 bulk copies and the natives):
+  925 copies reached, 100,990,930 calls compared, one difference: memcpy's own hook, register v1. The original's
+  misaligned 128-byte helper (sub_82171AE0, a member of memcpy's copy) leaves v1-v9 holding the last block, the native
+  does not, and the guard's skip set for a hand native held only the registers the function itself writes. Fixed in
+  tools/localize_native.py (tree_written): a native that makes no guest calls stands in for its whole call tree, so
+  every register the tree writes, less exact=, is left out of the compare (memcpy's hook: r4-r10, v0-v9). The trail
+  native's loop ran (its first pass: 2 points into 0xBA100000, the GPU's memory).
+- The trail writer cannot be compared by the guard: its real calls (an indirect call, __imp__sub_82632FD8) come
+  before its loop, and every guarded run stops there (1,288 calls, all "not comparable"). So it checks itself, as
+  Katamari's transform chain does: ssasr_hand_trail_verify (or, without it, the first 2,000 passes of a run and then
+  one in 256) runs the copy's loop first, keeps its vertex bytes and every variable the loop names, puts both back,
+  runs its own loop and compares; a difference logs "[hand] DIFFERENCE trail vertices", keeps the copy's result and
+  turns the native loop off for the rest of the run.
+- verify_natives_b (the bulk copies off, so the dense guard is on the three natives' hooks alone; the front end): the
+  reverb native **25,531 calls compared, 0 differences**, its own loop in every block (object 0xBFBD798C, 256-sample
+  blocks; the copy's dense guard managed 1,462 calls in 25 s and held the game at the autosave notice); memcpy's hook
+  5 calls, 0 differences.
+- The Switch build of the trail native failed once: the copy's indirect call (REX_CALL_INDIRECT_FUNC_AT) keeps its
+  site cache in a static in a named section, and in the native (an inline template) GCC put that static in a COMDAT
+  group: a section type conflict with the copies' own sites. The native makes that one call a pass with the uncached
+  REX_CALL_INDIRECT_FUNC.
+- verify_natives_c (the race script again, the dense guard, the reverb's hook off, the memcpy fix, the trail's
+  self-check on every pass): 927 copies reached, **201,930,918 calls compared, 0 differences** (14 differed once and
+  not when repeated); memcpy's own hook **427,387 calls compared, 0 differences** (and inside sub_82468C28's copy and
+  the four others, which the guard compares whole); the trail native **57,344 passes checked against the copy's loop,
+  0 differ**, its own loop in every pass (the trails behind the car drawn from its vertices). The script reached lap 3
+  at 418 s, as in verify_race3.
+- **On ARM** (the Switch guard build, app/out/switch-guard: the copies hooked with their logged forms; Ryujinx):
+  emu_guard_natives_a (out/emu_guard.toml: the dense guard, every call of the first 4,000 a thread then 1 in 16, the
+  reverb's hook off, the test-drive script, 420 s): 926 copies reached, 7,691,851 calls compared; memcpy's hook 6,773
+  compared, 0 differences; the trail native's self-check 0 differ; **three machine copies differed** (not the
+  natives): sub_82456D90, sub_825478E0 and sub_8246B7F0, each one byte, 0x7f against 0xff, the top byte of a word
+  (a NaN's sign by the pattern: the copies' merged vector forms propagate another operand's NaN on NEON; the PC's
+  guard, x86, never showed it; two of the three were among the 313 since rc2). The guide's rule: a copy the guard
+  finds different comes out; the three are "# out:" lines in localized_bulk.txt (1,007 bulk copies now, plus the
+  three natives' own). emu_guard_natives_b (out/emu_guard_natives_b.toml: the bulk copies off, the three natives'
+  hooks guarded on every call, 240 s): **the reverb native 18,746 calls compared, 0 differences**, its own loop in
+  every block; memcpy 5 compared, 0 differences.

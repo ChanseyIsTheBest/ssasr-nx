@@ -90,7 +90,10 @@ enum : uint32_t {
   kXformChain = 21,  // katamari-nx (2026-11-01, rc10): sub_82277E70
   kBoxTest = 22,     // sub_82265C08
   kXlateMul = 23,    // sub_8223A970
-  kNatives = 24
+  kReverb = 24,      // ssasr-nx (2026-11-26): sub_8237BE40, the game's reverb (ssasr_reverb.h)
+  kGameMemcpy = 25,  // ssasr-nx (2026-11-26): sub_8216F670, this game's XDK memcpy (VMX)
+  kTrail = 26,       // ssasr-nx (2026-11-26): sub_8262A918's vertex loop (ssasr_trail.h)
+  kNatives = 27
 };
 extern uint8_t g_state[kNatives];
 uint8_t Init(uint32_t which);
@@ -2842,4 +2845,101 @@ template <class S>
 
 }  // namespace n_82265C08
 
+// ---------------------------------------------------------------------------------------------------------------------
+// ssasr-nx (2026-11-26, the user: "give every function 0.9ms or over a hand written native"). sub_82468C28, the game's
+// per-draw engine constants (1.24 ms a frame on the main thread in rc7's race), copies blocks of them into its constant
+// buffer with sixteen calls of this memcpy a draw, and the console's samples put its hottest instructions in them (the
+// 128-byte loop: dcbz of the destination line, then each 16-byte vector byte-swapped as it is loaded and again as it
+// is stored, a card mark at every store). This native is the copy those calls make, without any of that.
+//
+// sub_8216F670 - this game's XDK memcpy: r3 = dst, r4 = src, r5 = n (its 32-bit part); returns r3 as it came. Not
+// Banjo's sub_82C111C0 (another build of the runtime): this one makes a 176-byte frame (the back chain at r1 - 176, no
+// register saves) and copies FORWARD:
+//   n < 16:  one doubleword when n >= 8 and src is 8-aligned; then, with src 4-aligned and 4 or more bytes left, the
+//            word copier sub_823BEC68 (a byte head to 4-align dst, words, a byte tail) for the bytes down to a multiple
+//            of 4; then a byte loop over the rest, which counts down by the word at 0x826603E4 (1 in this image: with
+//            anything else the loop would not end where it should, so this DECLINES);
+//   n >= 16: stvlx of the head up to 16-byte dst alignment; lvsl of the source's alignment stored to its frame at
+//            (r1 - 80) & ~15 (always on this path); 16-byte steps to 128-byte dst alignment; 128-byte blocks (aligned
+//            source: dcbz of the next destination line when more than 256 bytes are left; misaligned: sub_82171AE0,
+//            dcbz of the next line and vperm); 16-byte steps; stvrx of the tail.
+// Facts used: every size and address is the 32-bit part; every store lands in [dst, dst + n) except the two frame
+// stores; within each unit the loads precede the stores; a dcbz'd line is in [dst, dst + n) and written whole after it.
+// So for a destination that overlaps neither the source nor the frame, and a source that does not overlap the frame,
+// the result is the n bytes copied plus the two frame stores. Anything else is DECLINED (the copy runs), as are ranges
+// that wrap around 4 GB or leave one view of memory. Reads past src + n (the aligned vector loads) are not repeated:
+// they change nothing. Cards: the pages of [dst, dst + n), the pages its stores and dcbz's mark.
+// Scratch not reproduced (hand.txt): r4-r12, v0-v9, v50-v63, ctr, cr0, cr6, cr7, xer. r1 ends as it came, r3 too.
+namespace n_8216F670 {
+
+constexpr uint32_t kStepVa = 0x826603E4u;  // lis r9,-32154; lwz r8,996(r9): the byte loop's step
+
+template <class S>
+[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, [[maybe_unused]] S& s) {
+  if (!On(kGameMemcpy)) [[unlikely]] return false;
+  const uint32_t dst = ctx.r3.u32, src = ctx.r4.u32, n = ctx.r5.u32, sp = ctx.r1.u32, frame = sp - 176u;
+  if (sp < 176u) [[unlikely]] return false;
+  if (n) {
+    const uint64_t d = dst, p = src, f = frame, e = sp;
+    if (d < p + n && p < d + n) [[unlikely]] return false;  // the ranges overlap
+    if (!detail::Straight(dst, n) || !detail::Straight(src, n)) [[unlikely]] return false;
+    if ((d < e && f < d + n) || (p < e && f < p + n)) [[unlikely]] return false;  // over the frame
+    if (n < 16) {
+      // the bytes the byte loop copies: those the doubleword and the word copier leave
+      uint32_t at = src, left = n;
+      if (left >= 8 && (at & 7u) == 0) {
+        at += 8;
+        left -= 8;
+      }
+      if ((at & 3u) == 0 && left >= 4) left &= 3u;
+      if (left) {
+        uint32_t step;
+        std::memcpy(&step, ::banjo::hot::Raw(base, kStepVa), 4);
+        if (__builtin_bswap32(step) != 1u) [[unlikely]] return false;
+      }
+    }
+  }
+  s.Hand(kGameMemcpy, n);
+#if !defined(REX_BACK_CHAIN_ELIDE)
+  if (!s.Note(frame, 4)) [[unlikely]] return true;
+  {
+    const uint32_t chain = __builtin_bswap32(sp);
+    std::memcpy(::banjo::hot::Raw(base, frame), &chain, 4);
+  }
+#endif
+  if (n >= 16) {
+    // the original's lvsl of the source after the head, stored as it stores it (stvx at r1 + 96 of its frame)
+    const uint32_t shifted = src + ((0u - dst) & 0xFu);
+    const uint32_t ea = (frame + 96u) & ~0xFu;
+    if (!s.Note(ea, 16)) [[unlikely]] return true;
+    simde_mm_store_si128((simde__m128i*)::banjo::hot::Raw(base, ea),
+                         REX_BSWAP128(simde_mm_load_si128((const simde__m128i*)&VectorShiftTableL[(shifted & 0xFu) * 16])));
+  }
+  if (n == 0) return true;
+  if (!s.Note(dst, n)) [[unlikely]] return true;
+  ::banjo::hot::Card(base, dst, n);
+  uint8_t* const to = ::banjo::hot::Raw(base, dst);
+  const uint8_t* const from = ::banjo::hot::Raw(base, src);
+  if (n <= 64) {
+    detail::CopySmall(to, from, n);
+  } else if (n <= 128) {
+    detail::CopyMedium(to, from, n);
+  } else {
+    std::memcpy(to, from, n);
+  }
+  return true;
+}
+
+}  // namespace n_8216F670
+
 }  // namespace banjo::hand
+
+// ssasr-nx (2026-11-26, the user: "give every function 0.9ms or over a hand written native"): the game's reverb,
+// sub_8237BE40 (6.45 ms a frame on the console's audio thread in rc7's race), made by tools/ssasr_reverb_native.py
+// from its copy's text: its loop with the object's fields and the frame's slots as locals (key ssasr_hand_reverb).
+// Both headers are the copies' own game code with their loops changed, so they are generated (app/generated/hot,
+// post_codegen.py writes them after the copies) and never committed.
+#include "hot/ssasr_reverb.h"
+// ssasr-nx (2026-11-26): the trail vertex writer, sub_8262A918 (1.14 ms a frame on the main thread in rc7's race),
+// made by tools/ssasr_trail_native.py from its copy's text (key ssasr_hand_trail).
+#include "hot/ssasr_trail.h"

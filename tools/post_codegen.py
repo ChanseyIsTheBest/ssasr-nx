@@ -276,6 +276,10 @@ def main():
     if scratch:
         print(f'post_codegen: optimised codegen steps done on {gen}')
         return
+    # ssasr-nx (2026-11-26): the reverb's hand-written native is made from its copy's final text (app/src/cpu/hot/
+    # ssasr_reverb.h); it stops, and so does this, when the copy is no longer what it proved.
+    run(tool('ssasr_reverb_native.py'))
+    run(tool('ssasr_trail_native.py'))  # the trail vertex writer's (app/generated/hot/ssasr_trail.h), the same way
     config = open(os.path.join(APP, 'renut_config.toml'), encoding='utf-8').read()
     extras = [name for key, name in (('non_volatile_as_local', 'non-volatile locals'), ('non_argument_as_local', 'non-argument locals'),
                                      ('fp_mode_lookahead', 'fp mode lookahead'), ('div_inline', 'CPU rounds 1-3'))

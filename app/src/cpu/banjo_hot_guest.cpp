@@ -273,6 +273,30 @@ REXCVAR_DEFINE_BOOL(katamari_hand_box_test, true, "Katamari/Enhancements",
                     "stack, the loop's invariant merges once, and the next object of the walk prefetched; checked by "
                     "the guards of the hooks that contain it")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// ssasr-nx (2026-11-26, the user: "give every function 0.9ms or over a hand written native").
+REXCVAR_DEFINE_BOOL(ssasr_hand_reverb, true, "SSASR/Enhancements",
+                    "Hand-written native of the game's reverb (sub_8237BE40, the audio thread's hottest function): "
+                    "its loop with the object's fields and the frame's slots in registers, loaded once and stored "
+                    "once a block, every float operation and buffer access the copy's own (tools/"
+                    "ssasr_reverb_native.py); when a block's indices or ranges are not what it proved, the copy's "
+                    "loop runs")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_memcpy, true, "SSASR/Enhancements",
+                    "Hand-written native of this game's XDK memcpy (sub_8216F670; sixteen calls a draw from the engine "
+                    "constants, sub_82468C28): the bytes copied guest order to guest order, no dcbz, no byte swaps, the "
+                    "cards marked once, its two frame stores as the original makes them; overlapping ranges decline")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_trail, true, "SSASR/Enhancements",
+                    "Hand-written native of the trail vertex writer's loop (sub_8262A918): each vertex's words stored "
+                    "as such instead of single-lane vector stores, the source vector loaded once, the cards marked "
+                    "once a pass; a pass whose vertices could alias its sources runs the copy's loop")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_trail_verify, false, "SSASR/Enhancements",
+                    "Check every pass of ssasr_hand_trail against the copy's loop from the same state (registers and "
+                    "vertex bytes; slow). Off: the first 2000 passes of the run, then one in 256. No guard can compare "
+                    "this function (its real calls come before the loop). A difference logs \"[hand] DIFFERENCE trail "
+                    "vertices\", keeps the copy's result and switches the native loop off")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(katamari_hand_translate_multiply, true, "Katamari/Enhancements",
                     "Hand-written native of the game's translate-then-multiply (sub_8223A970): the matrix copy, the "
                     "translation matrix and the product in registers, the frame's bytes as the original leaves them; "
@@ -288,14 +312,14 @@ constexpr const char* kNames[kNatives] = {"memcpy", "memset", "constant writers"
                                           "XAudio voice filter", "XAudio channel mix", "matrix copy",
                                           "matrix multiplies", "translation matrix", "identity matrix",
                                           "matrix comparison", "word copy", "string hash",
-                                          "4-float parameter set", "matrix product", "four-vector set", "sphere-in-box test", "vector rotation", "point transform", "body integration", "sine", "transform chain", "box test", "translate and multiply"};
+                                          "4-float parameter set", "matrix product", "four-vector set", "sphere-in-box test", "vector rotation", "point transform", "body integration", "sine", "transform chain", "box test", "translate and multiply", "reverb", "game's memcpy", "trail vertices"};
 constexpr const char* kKeys[kNatives] = {"banjo_hand_memcpy", "banjo_hand_memset", "banjo_hand_constants",
                                          "banjo_hand_state_flush", "banjo_hand_audio_filter",
                                          "banjo_hand_xaudio_mix", "katamari_hand_matrix_copy",
                                          "katamari_hand_matrix_multiply", "katamari_hand_matrix_translation",
                                          "katamari_hand_matrix_identity", "katamari_hand_matrix_compare",
                                          "katamari_hand_copy_words", "katamari_hand_string_hash",
-                                         "katamari_hand_vec4_update", "katamari_hand_matrix_product", "katamari_hand_vector_set", "katamari_hand_sphere_box", "katamari_hand_rotate_vectors", "katamari_hand_transform_points", "katamari_hand_integrate", "katamari_hand_sine", "katamari_hand_transform_chain", "katamari_hand_box_test", "katamari_hand_translate_multiply"};
+                                         "katamari_hand_vec4_update", "katamari_hand_matrix_product", "katamari_hand_vector_set", "katamari_hand_sphere_box", "katamari_hand_rotate_vectors", "katamari_hand_transform_points", "katamari_hand_integrate", "katamari_hand_sine", "katamari_hand_transform_chain", "katamari_hand_box_test", "katamari_hand_translate_multiply", "ssasr_hand_reverb", "ssasr_hand_memcpy", "ssasr_hand_trail"};
 bool Own(uint32_t which) {
   return which == kMemcpy           ? bool(REXCVAR_GET(banjo_hand_memcpy))
          : which == kMemset         ? bool(REXCVAR_GET(banjo_hand_memset))
@@ -320,6 +344,9 @@ bool Own(uint32_t which) {
          : which == kXformChain     ? bool(REXCVAR_GET(katamari_hand_transform_chain))
          : which == kBoxTest        ? bool(REXCVAR_GET(katamari_hand_box_test))
          : which == kXlateMul       ? bool(REXCVAR_GET(katamari_hand_translate_multiply))
+         : which == kReverb         ? bool(REXCVAR_GET(ssasr_hand_reverb))
+         : which == kGameMemcpy     ? bool(REXCVAR_GET(ssasr_hand_memcpy))
+         : which == kTrail          ? bool(REXCVAR_GET(ssasr_hand_trail))
                                     : bool(REXCVAR_GET(katamari_hand_vec4_update));
 }
 // banjo_hot_count: calls by size, bucket 0 = size 0, bucket k = sizes [2^(k-1), 2^k).
