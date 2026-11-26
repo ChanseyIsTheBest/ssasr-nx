@@ -232,6 +232,12 @@ size_t &g_wake_batch = g_push_config.wake_batch;
 // so that a pusher never waits on a full ring while it may hold a lock the render thread's item needs.
 constexpr uint64_t kRingSlots = uint64_t(1) << 14;
 constexpr uint64_t kRingAhead = 8;
+// ssasr-nx (2026-11-27, batch 5 N20): the publish as dmb ishst and a plain store (AArch64 only; elsewhere the release).
+#if defined(__aarch64__)
+constexpr bool kStoreBarrierPublish = true;
+#else
+constexpr bool kStoreBarrierPublish = false;
+#endif
 struct alignas(64) RingSlot {
   std::atomic<uint64_t> seq{0};
   Item item;
@@ -639,7 +645,27 @@ template <typename Fill>
     __builtin_prefetch(reinterpret_cast<const char *>(&g_ring[(pos + kRingAhead) & (kRingSlots - 1)]) + 64, 1);
   fill(slot->item);
   // Published, then g_waiting read: a sequentially consistent store and load (stlr, ldar: no dmb), RunRing's order.
-  slot->seq.store(pos + 1, std::memory_order_seq_cst);
+  // ssasr-nx (2026-11-27, batch 5 N20): on AArch64 the publish as a store barrier and a plain store (dmb ishst; str):
+  // the console's A57 holds every load after an stlr until the stores before it have drained (5E: 37 samples on the
+  // first load after the publish, a word on a line of its own). The render thread's acquire of the sequence still sees
+  // the item: every store before the barrier is observed before the sequence's. The one order the release also gave,
+  // the publish before the load of g_waiting (RunRing's guarantee against a lost wake), is a full barrier before that
+  // load below, where one is made (with N4, about one draw in the wake batch).
+  const bool store_barrier = kStoreBarrierPublish && ::ssasr::host50::On(::ssasr::host50::N(20));
+  if (store_barrier) {
+#if defined(__aarch64__)
+    __asm__ volatile("dmb ishst" ::: "memory");
+#endif
+    slot->seq.store(pos + 1, std::memory_order_relaxed);
+  } else {
+    slot->seq.store(pos + 1, std::memory_order_seq_cst);
+  }
+  // (N20: the store before any load of g_waiting, as the release gave it)
+  const auto waiting_after_publish = [store_barrier] {
+    if (store_barrier)
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+    return g_waiting.load(std::memory_order_seq_cst);
+  };
   // blur-nx (2026-11-18, the Renut host batch's #28, blur_renut_wake_batch_all / A/B 238): with a wake batch (the render
   // thread then looks every 2 ms by itself), any item may wait for the batch as draws do: command buffer runs and
   // resolves woke it at once, each a kernel call on the pushing thread (the Game Master's), with the render thread idle
@@ -661,7 +687,7 @@ template <typename Fill>
     const uint64_t next_check = next.load(std::memory_order_relaxed);
     if (pos < next_check && next_check - pos <= g_wake_batch) {  // (a valid one is never further)
       wake = false;
-    } else if (!g_waiting.load(std::memory_order_seq_cst)) {
+    } else if (!waiting_after_publish()) {
       wake = false;
       next.store(pos + g_wake_batch, std::memory_order_relaxed);
     } else {
@@ -670,7 +696,7 @@ template <typename Fill>
       next.store(wake ? pos + 1 : done + g_wake_batch - 1, std::memory_order_relaxed);
     }
   } else {
-    wake = (g_waiting.load(std::memory_order_seq_cst) &&
+    wake = (waiting_after_publish() &&
             (!as_draw || pos + 1 - g_dequeue.load(std::memory_order_relaxed) >= g_wake_batch)) ||
            !g_notify_idle;
   }

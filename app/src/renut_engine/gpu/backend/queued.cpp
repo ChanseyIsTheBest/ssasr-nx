@@ -201,6 +201,28 @@ public:
   CapturePool() {
     free_.reserve(kMaxFreeSmall);
     free_held_.reserve(kMaxFreeSmall);
+    big_.reserve(kMaxFreeSmall);
+    big_held_.reserve(kMaxFreeSmall);
+  }
+
+  // ssasr-nx (2026-11-27, batch 5 N23): a capture for a whole device, a narrowed one or a Begin*Vertices draw's vertices
+  // ('big'), from the captures that already hold buffers that size. The console's census (H27): about 200 system
+  // allocations a second on the game thread, nearly all of them a pooled capture growing: a whole snapshot (12,888
+  // bytes), a narrowed device's, or the deferred vertices (9-12 KB) into a capture that had held a delta of a few hundred
+  // bytes (the pool handed out its captures in any order), each a malloc walking newlib's bins (_malloc_r 0.16-0.19 ms
+  // a frame) and the old buffer's free on the render thread. The pool now keeps such captures apart and gives them to the
+  // draws that need them; the rest as before. Only where buffers live: the captures' contents are the same.
+  DrawCapture *TakeBig() {
+    if (::ssasr::host50::On(::ssasr::host50::N(23))) {
+      std::lock_guard lock(mutex_);
+      if (!big_.empty()) {
+        DrawCapture *capture = big_.back();
+        big_.pop_back();
+        DropHeldLocked(big_held_, 1);
+        return capture;
+      }
+    }
+    return Take();
   }
 
   // banjo-nx (2026-10-20, from sa2-nx): 'chain_locked' when the caller holds g_delta.mutex (the chain's draws): its batch is a plain
@@ -214,7 +236,13 @@ public:
         const size_t n = std::min(kBatch, free_.size());
         taken.assign(free_.end() - std::ptrdiff_t(n), free_.end());
         free_.resize(free_.size() - n);
-        DropHeldLocked(n);
+        DropHeldLocked(free_held_, n);
+        if (n == 0 && !big_.empty()) {  // ssasr-nx (batch 5 N23): the big ones rather than new captures
+          const size_t m = std::min(kBatch, big_.size());
+          taken.assign(big_.end() - std::ptrdiff_t(m), big_.end());
+          big_.resize(big_.size() - m);
+          DropHeldLocked(big_held_, m);
+        }
       }
       if (!taken.empty()) {
         DrawCapture *capture = taken.back();
@@ -241,7 +269,7 @@ public:
       if (!free_.empty()) {
         DrawCapture *capture = free_.back();
         free_.pop_back();
-        DropHeldLocked(1);
+        DropHeldLocked(free_held_, 1);
         return capture;
       }
     }
@@ -305,31 +333,45 @@ private:
   }
   // Under mutex_; 'small': SmallCapturesOn().
   bool KeepLocked(DrawCapture *c, bool small) {
-    if (small ? free_.size() >= kMaxFreeSmall || held_ + c->held > kMaxHeldBytes : free_.size() >= kMaxFree)
+    // ssasr-nx (2026-11-27, batch 5 N23): a capture holding a big buffer to big_ (its bytes count toward the same cap).
+    const bool big = ::ssasr::host50::On(::ssasr::host50::N(23)) && IsBig(*c);
+    std::vector<DrawCapture *> &list = big ? big_ : free_;
+    std::vector<u32> &held = big ? big_held_ : free_held_;
+    const size_t count = free_.size() + big_.size();
+    if (small ? count >= kMaxFreeSmall || held_ + c->held > kMaxHeldBytes : count >= kMaxFree)
       return false;
-    free_.push_back(c);
-    free_held_.push_back(c->held);
+    list.push_back(c);
+    held.push_back(c->held);
     held_ += c->held;
     return true;
   }
-  // Under mutex_: the last n captures' bytes, which left free_, from free_held_ (contiguous, so no capture is read).
-  void DropHeldLocked(size_t n) {
-    const size_t end = free_held_.size();
+  // N23: a capture that holds a whole device's state, a narrowed device or a Begin*Vertices draw's vertices.
+  static bool IsBig(const DrawCapture &c) {
+    return c.state.capacity() >= d3d::kDeviceSnapshotSize || c.narrow || c.vertices.capacity() >= 4096;
+  }
+  // Under mutex_: the last n captures' bytes, which left their list, from its byte list (contiguous, so no capture is
+  // read).
+  void DropHeldLocked(std::vector<u32> &held, size_t n) {
+    const size_t end = held.size();
     size_t bytes = 0;
     for (size_t i = end - n; i < end; ++i)
-      bytes += free_held_[i];
-    free_held_.resize(end - n);
+      bytes += held[i];
+    held.resize(end - n);
     held_ -= bytes;
   }
 
   std::mutex mutex_;
   std::vector<DrawCapture *> free_;
   std::vector<u32> free_held_;  // bangaio-nx (2026-10-29): free_'s captures' bytes, in the same order
+  std::vector<DrawCapture *> big_;  // ssasr-nx (batch 5 N23): the captures that hold big buffers
+  std::vector<u32> big_held_;       // their bytes, in the same order
   size_t held_ = 0;             // their sum
   std::vector<DrawCapture *> chain_taken_;   // banjo-nx (from sa2-nx): under g_delta.mutex
   std::vector<DrawCapture *> render_given_;  // banjo-nx (from sa2-nx): the render thread's
 };
 CapturePool g_capture_pool;
+// ssasr-nx (2026-11-27, batch 5 N23): QueueDeferredDraw's CaptureDelta takes a big capture (under the chain's lock).
+bool g_capture_big_next = false;
 
 // A Begin*Vertices draw waiting for its vertices, per device.
 // ssasr-nx (2026-11-26, batch 4 #13, ssasr_renut_host50): the chain's lock as one atomic word. std::mutex was
@@ -644,7 +686,15 @@ void CensusNote(std::atomic<uint64_t> (&set)[4], std::atomic<uint32_t> &more, ui
 // ssasr-nx (2026-11-26, batch 4 #22): the last drawer a plain global (a thread_local is a call on the Switch:
 // __aarch64_read_tp, at every draw). A census: two threads drawing in turn only note more often.
 u32 g_note_last_device = 0;
-void NoteDrawer(u32 device_va) {
+void NoteDrawerSlow(u32 device_va);
+// ssasr-nx (2026-11-27, batch 5 H17): the census's same-device test inline at the draw (a call at every draw before:
+// 0.03-0.04 ms a frame), the rest out of line.
+[[gnu::always_inline]] inline void NoteDrawer(u32 device_va) {
+  if (::ssasr::host50::On(22) && g_note_last_device == device_va)
+    return;
+  NoteDrawerSlow(device_va);
+}
+void NoteDrawerSlow(u32 device_va) {
   if (::ssasr::host50::On(22)) {
     if (g_note_last_device == device_va)
       return;
@@ -717,7 +767,7 @@ bool SmallCapturesOn() {
 bool NeonCompareOn() {
   return banjo::renut_gpu::Latch().neon_compare;
 }
-bool DeltasNarrowOn() {
+[[gnu::always_inline]] inline bool DeltasNarrowOn() {  // ssasr-nx (batch 5 H6): inline, as MarkedDeltasOn
   return banjo::renut_gpu::Latch().deltas_narrow;
 }
 bool DeltaMasksOn() {  // bangaio-nx (2026-10-29, A/B 81 here)
@@ -1006,7 +1056,9 @@ void QueueTwinPair(DrawCapture *a, DrawCapture *b) {
 
 // The held draw queued alone (render_thread's before-push hook: before anything else is queued or waited for).
 void FlushHeldTwin() {
-  if (t_twin_queueing || !g_twin_holding.load(std::memory_order_acquire))
+  // ssasr-nx (2026-11-27, batch 5 H13): the held flag first (a load), the thread's flag (a call on the Switch,
+  // __aarch64_read_tp) only when a draw is held: this hook runs before every push of the race.
+  if (!g_twin_holding.load(std::memory_order_acquire) || t_twin_queueing)
     return;
   std::lock_guard lock(g_twin_mutex);
   if (!g_twin_held.capture)
@@ -1081,7 +1133,7 @@ bool TakeTwinCapture(u32 device_va, const DrawCall &call, DrawCapture *capture) 
   if (!device)
     return nullptr;
   ClearPending(device, device_va);
-  DrawCapture *capture = g_capture_pool.Take();
+  DrawCapture *capture = g_capture_pool.TakeBig();  // ssasr-nx (batch 5 N23): a capture holding a whole device
   // assign() keeps a pooled capture's storage (Snapshot() made a new vector each time).
   const auto *bytes = reinterpret_cast<const u8 *>(device);
   capture->state.assign(bytes, bytes + d3d::kDeviceSnapshotSize);
@@ -1121,6 +1173,23 @@ bool ShaderRegisters(const u8 *device, u32 offset, RecordKind kind, bool none_ok
   if (!entry)
     return false;
   out = entry;
+  // ssasr-nx (2026-11-27, batch 5 H10): the count and groups kept for the last entry of each kind, with its read mask
+  // (recomputed when either differs): two lookups a Begin*Vertices draw, the same shaders draw after draw (0.08-0.09 ms
+  // a frame in the console tables). Under the chain's lock (CaptureDeferred's callers hold it when the deltas are on).
+  struct Memo {
+    const ShaderCacheEntry *entry = nullptr;
+    uint32_t mask[8] = {};
+    u32 count = 0;
+    uint64_t groups = 0;
+  };
+  static Memo memo[2];
+  const bool memo_on = ::ssasr::host50::On(::ssasr::host50::H(10)) && DeltasOn();
+  Memo &m = memo[kind == RecordKind::PixelShader ? 1 : 0];
+  if (memo_on && m.entry == entry && std::memcmp(m.mask, entry->floatConstants, sizeof(m.mask)) == 0) {
+    count = m.count;
+    groups = m.groups;
+    return true;
+  }
   count = 0;
   for (int w = 7; w >= 0; --w) {
     if (const u32 bits = entry->floatConstants[w]) {
@@ -1133,6 +1202,12 @@ bool ShaderRegisters(const u8 *device, u32 offset, RecordKind kind, bool none_ok
     const u32 bits = entry->floatConstants[w];
     for (u32 g = 0; g < 8; ++g)
       if ((bits >> (4 * g)) & 0xFu) groups |= uint64_t(1) << (w * 8 + g);
+  }
+  if (memo_on) {  // H10
+    m.entry = entry;
+    std::memcpy(m.mask, entry->floatConstants, sizeof(m.mask));
+    m.count = count;
+    m.groups = groups;
   }
   return true;
 }
@@ -1170,7 +1245,7 @@ DrawCapture *CaptureDeferred(u32 device_va, const DrawCall &call) {
                        ps_entry))
     return Capture(device_va, call);
   ClearPending(device, device_va);
-  DrawCapture *capture = g_capture_pool.Take();
+  DrawCapture *capture = g_capture_pool.TakeBig();  // ssasr-nx (batch 5 N23): its narrow buffer kept
   capture->narrow_vs = vs_entry;  // blur-nx (2026-11-13, #13's fix): checked on the render thread (NarrowCheckLocked)
   capture->narrow_ps = ps_entry;
   if (!capture->narrow)
@@ -1260,7 +1335,8 @@ inline uint64_t &DeltaMarksOf(u32 device_va) {
 inline bool DeltaMarksSink(u32 device_va) {
   return native::TouchSlotOf(device_va) >= native::kTouchSlots;
 }
-bool MarkedDeltasOn(u32 device_va) {
+// ssasr-nx (2026-11-27, batch 5 H6): inline (a call twice a draw: 0.05-0.09 ms a frame in the console tables).
+[[gnu::always_inline]] inline bool MarkedDeltasOn(u32 device_va) {
   return ::ssasr::host50::On(2) && DeltasNarrowOn() &&
          !::ssasr::host50::g_marks_failed.load(std::memory_order_relaxed) && DeltaMarksSink(device_va);
 }
@@ -1469,7 +1545,9 @@ inline uint64_t ChangedGroups(uint64_t dirty, const u8 *bytes, const u8 *shadow,
   if (!device)
     return nullptr;
   DeltaChain &c = g_delta;
-  DrawCapture *capture = g_capture_pool.Take(true);
+  // ssasr-nx (batch 5 N23): a Begin*Vertices draw's capture (QueueDeferredDraw) from the big ones: its vertices follow.
+  DrawCapture *capture = g_capture_big_next && ::ssasr::host50::On(::ssasr::host50::N(23)) ? g_capture_pool.TakeBig()
+                                                                                         : g_capture_pool.Take(true);
   capture->call = call;
   capture->call.up_vertices = nullptr;
   capture->call.up_indices = nullptr;
@@ -1716,7 +1794,13 @@ std::string SnapshotDeltaReport() {
   if (cross)
     ++g_delta.cross;
   const uint64_t capture_t0 = h50::CensusOn() ? h50::Ticks() : 0;
+  // ssasr-nx (2026-11-27, batch 5 N23): a DrawPrimitiveUP draw's capture from the big ones (its vertices follow; the
+  // trail writer's 5-8 KB were two of the console census's allocation sites). Under the chain's lock, as CaptureDelta.
+  if (deltas)
+    g_capture_big_next = !cross && call.up_vertices && up_vertex_bytes + up_index_bytes >= 2048;
   DrawCapture *capture = deltas && !cross ? CaptureDelta(device_va, call) : Capture(device_va, call);
+  if (deltas)
+    g_capture_big_next = false;
   if (capture_t0)
     h50::Add(h50::kCaptureTicks, h50::Ticks() - capture_t0);
   if (!capture)
@@ -1783,7 +1867,9 @@ void QueueDeferredDraw(u32 device_va, const DrawCall &call, const u8 *scratch, u
           g_delta.device.store(nullptr, std::memory_order_relaxed);
         }
       }
+      g_capture_big_next = true;  // ssasr-nx (batch 5 N23): under the chain's lock, read by CaptureDelta
       DrawCapture *capture = CaptureDelta(device_va, call);
+      g_capture_big_next = false;
       if (!capture)
         return;
       std::lock_guard lock(g_deferred_mutex);

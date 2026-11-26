@@ -16630,6 +16630,18 @@ bool HandOverResolveLocked(HostSurface *s, HostTexture *d, const ClearRect &src,
                 "view's image (blur_renut_sample_grid_resolve)", s->width, s->height,
                 ((u32(s->info_word) >> 16) & 3) == 2 ? 4 : 2);
   }
+  // ssasr-nx (2026-11-27, batch 5 N22, diagnostic): why a depth resolve was drawn (its first 12, with what the test
+  // compared): the console's census, 0 depth resolves handed over of ~130 a second (3 ms a frame of the GPU).
+  if (!can && s->depth) [[unlikely]] {
+    static u32 logged = 0;
+    if (LogLimited(logged, 12))
+      RGPU_INFO("[renut] depth hand-over not taken: words {}, whole {} (src {},{}-{},{} of {}x{}, dest at {},{}), dest "
+                "{}x{} alloc {}x{} (source alloc {}x{}), same scale {}, samples {}, texture {}, 2D {}, stacked {}, "
+                "levels {}+{}", words, whole, src.x1, src.y1, src.x2, src.y2, s->width, s->height, dest_x, dest_y,
+                d->width, d->height, d->alloc_width, d->alloc_height, s->scale.Size(s->width),
+                s->scale.Size(s->height), d->scale == s->scale, int(s->samples), s->texture != nullptr,
+                d->dimension == TextureDimension::Tex2D, d->stacked, d->mip_levels, d->extra_levels);
+  }
   // kameo-nx (2026-11-03, diagnostic): why a colour resolve was drawn (the colour hand-over's 10 s line).
   if (!can && !s->depth) {
     const bool same_size = d->width == s->width && d->height == s->height && d->scale == s->scale;

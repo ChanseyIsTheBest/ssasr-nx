@@ -23,9 +23,14 @@ REXCVAR_DEFINE_BOOL(ssasr_renut_host50, true, "Banjo/Enhancements",
 // chunks a delta that way against 3.9 the compare takes: the game sets a state and sets it back before the next draw,
 // so a mark does not mean the chunk ended different, and an unchanged chunk taken costs two copies here and the
 // render thread's work after.
-REXCVAR_DEFINE_STRING(ssasr_renut_host50_off, "45", "Banjo/Enhancements",
+// ssasr-nx (2026-11-27, batch 5): N20 (300 + 20, the push's publish as dmb ishst and a plain store) off too: the
+// console's 5F race held the first load after the barrier as long as after the stlr (36 samples against 37): the A57
+// waits for the stores before either. And N23 (323, the capture pool's big captures apart): _malloc_r the same (0.24-0.25
+// ms a frame against 0.19) and three races of it 31.7-32.6 ms a frame at 1,200 draws against 5E/5F's 30.5-31.1 (its big
+// takes lock the pool's mutex one at a time, against the render thread's returns).
+REXCVAR_DEFINE_STRING(ssasr_renut_host50_off, "45,320,323", "Banjo/Enhancements",
                       "ssasr_renut_host50: the ideas left as before (their numbers, comma separated: \"2,5\"; by default "
-                      "45, measured worse)")
+                      "45, measured worse, 320 (N20), measured no better, and 323 (N23), no better and maybe worse)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(ssasr_renut_host50_verify, false, "Banjo/Tests",
                     "ssasr_renut_host50's checked forms: #2's marked compare also compares every chunk and counts the "
@@ -77,8 +82,9 @@ void LatchSwitches() {
   s.verify = REXCVAR_GET(ssasr_renut_host50_verify);
   s.census = REXCVAR_GET(ssasr_renut_host50_census);
   s.mark_check = REXCVAR_GET(ssasr_renut_host50_mark_check);
-#if defined(__SWITCH__)
-  ssasr_alloc_census::g_on.store(s.census, std::memory_order_relaxed);  // H27
+#if defined(__SWITCH__) && !defined(RENUT_DIAG_CENSUS_OFF)
+  // H27 (only in a census build: a shipping one compiles the census out, and its report with it)
+  ssasr_alloc_census::g_on.store(s.census, std::memory_order_relaxed);
 #endif
   g_switches = s;
   g_ready.store(true, std::memory_order_release);
