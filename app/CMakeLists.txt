@@ -398,6 +398,44 @@ endif()
 if(NOT REXGLUE_PLATFORM_SWITCH)
     set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS REX_DIET_CENSUS_ON)
 endif()
+# ssasr-nx (2026-11-26, the non-exact batch; the user: "do all 30 in one big batch please try as many non exact things
+# we need as much performance as we can get"). Two switches, both OFF by default:
+#   - SSASR_RELAXED_FLOATS: float results may differ in their last bits, so the picture can change (the user's standing
+#     rule: such a change is its own config and their decision). The single operations single_floats.py could not
+#     prove single computed in float on inputs rounded to single (tools/ssasr_float_loose.py, REX_SSASR_SINGLE_LOOSE;
+#     fmadds and kin without the input test, rex/ppc/fma_single.h); the VMX estimates with one Newton step
+#     (REX_VMX_ESTIMATE_ONE_STEP: about 16 bits, the 360's own are about 12); the generated code and the copies with
+#     separate multiplies and adds fused (-ffp-contract=fast), without signed zeros (-fno-signed-zeros) and with
+#     divisions by a constant as multiplies (-freciprocal-math). The PC census ("[census] ssasr non-exact") counts the
+#     inputs that are not singles.
+#   - SSASR_NON_EXACT: changes that leave float results alone in practice (a NaN's sign, stack loads forwarded across
+#     stores not through r1; see below). The existing non-exact
+#     switches are set by their own names in the build folder (BANJO_GEN_*_ELIDE, SASRT_HOT_LR_ELIDE, BLUR_NEAR_EXACT,
+#     BANJO_GENERATED_NO_TRAPPING_MATH).
+option(SSASR_RELAXED_FLOATS "Float results may differ in their last bits (the picture can change; OFF by default)" OFF)
+option(SSASR_NON_EXACT "Non-exact changes that leave float results alone in practice (OFF by default)" OFF)
+if(SSASR_RELAXED_FLOATS)
+    add_compile_definitions(REX_SSASR_SINGLE_LOOSE REX_VMX_ESTIMATE_ONE_STEP)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        if(TARGET renut_recomp)
+            target_compile_options(renut_recomp PRIVATE -ffp-contract=fast -fno-signed-zeros -freciprocal-math)
+        endif()
+        set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+                     -ffp-contract=fast -fno-signed-zeros -freciprocal-math)
+    endif()
+    message(STATUS "ssasr: SSASR_RELAXED_FLOATS ON (float results may differ in their last bits)")
+endif()
+if(SSASR_NON_EXACT)
+    # REX_SSASR_NAN_SIGN_FREE: a NaN may take either sign (the inverse array's native stores without its NaN test, and
+    # the generated original no longer runs for those arrays).
+    # REX_SSASR_FWD_LOOSE: in the copies, a stack word's load back takes the stored value across stores that do not go
+    # through r1 (tools/ssasr_copy_rewrites.py; the guard compares).
+    # (REX_SSASR_PURE_FLUSH, a denormal single through a float copy pair read as zero, is NOT in the set: the PC census
+    # of 2026-11-26 counted 5,651 in the first minutes, and those pairs move any 4 bytes, integers included: a small
+    # integer is a denormal single, which the flush would turn into 0.)
+    add_compile_definitions(REX_SSASR_NAN_SIGN_FREE REX_SSASR_FWD_LOOSE)
+    message(STATUS "ssasr: SSASR_NON_EXACT ON")
+endif()
 # sasrt-nx (2026-11-11, port 74; its machine-copy ideas 57, 47, 52 and 39): switches of the localized copies
 # (tools/localize_native.py), each ON as in sasrt-nx; OFF compiles the copies as before port 74. The copies' code
 # changes with them: retrain the PGO profile (docs/building.md; ninja does not track the .gcda files: build the use step
@@ -491,6 +529,11 @@ if(SASRT_HOT_IN_PLACE)
     endif()
 endif()
 message(STATUS "renut: localized copies in place ${SASRT_HOT_IN_PLACE} (SASRT_HOT_IN_PLACE)")
+if(SASRT_HOT_IN_PLACE)
+    # ssasr-nx (2026-11-26, the non-exact batch row 29; exact): the hand-written natives without their key test in the
+    # in-place build (cpu/hot/banjo_hand_natives.h On()).
+    set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS REX_SSASR_NATIVES_FIXED)
+endif()
 
 # sa2-nx's CPU rounds of 2026-10-12 (docs/enhancements.md, "sa2-nx's CPU rounds"): one switch back per post-codegen
 # step (tools/post_codegen.py). OFF compiles the statements as they were before the step, on every platform, so a PC

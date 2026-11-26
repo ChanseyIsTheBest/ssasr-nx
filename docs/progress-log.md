@@ -149,3 +149,9 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   Hill race, 200 s): 33.4 fps (rc7 34.1, a different stretch of track: lap 3 reached against lap 2), 1 % lows
   21.2 fps (19.7), GPU 25.0 ms (24.1), main thread 25.93 ms of CPU a frame (26.61), the reverb 4.39 ms (6.45). The
   main thread is still the race's limit (busy 93 % or more in 16 of 20 windows). docs/ssasr-notes.md has the table.
+- 2026-11-26 16:30-19:00, the non-exact batch (the user: "do all 30 in one big batch please try as many non exact things
+  we need as much performance as we can get"): 18 of the combined table's 30 rows done or switched on (SSASR_NON_EXACT,
+  SSASR_RELAXED_FLOATS, the existing non-exact switches, ABI trust, r1 assumed, 251 guarded indirect calls, 101 more
+  copies, the copy rewrites), one taken back after the PC census (denormal flush: integers ride float copies), the
+  rest each a project of its own (docs/ssasr-notes.md). Console race: 34.9 fps against rc9's 32.7 on the same
+  stretch, the main thread 25.90 ms of CPU a frame against 27.36. rc10b: builds/2026-11-26_1850_rc10b_nonexact.

@@ -110,6 +110,12 @@ enum : uint32_t {
 extern uint8_t g_state[kNatives];
 uint8_t Init(uint32_t which);
 [[gnu::always_inline]] inline bool On(uint32_t which) {
+#if defined(REX_SSASR_NATIVES_FIXED)
+  // ssasr-nx (2026-11-26, the non-exact batch row 29; exact): in the in-place build (no hooks, no per-copy keys) the
+  // natives are on without their key's byte test at every call; every key defaults to on and the toml sets none off.
+  (void)which;
+  return true;
+#endif
   const uint8_t state = g_state[which];
   if (state == 2) [[likely]] return true;
   return state == 0 && Init(which) == 2;
@@ -3162,12 +3168,18 @@ template <class S>
     const V a0 = LoadV(base, a), a2 = LoadV(base, a + 32), a1 = LoadV(base, a + 16), a3 = LoadV(base, a + 48);
     Invert(c, a0, a2, a1, a3, &res[4 * i]);
   }
+#if !defined(REX_SSASR_NAN_SIGN_FREE)
+  // ssasr-nx (2026-11-26, SSASR_NON_EXACT): with REX_SSASR_NAN_SIGN_FREE a NaN keeps whatever sign this computation
+  // gives it (the only difference the guards found), and the original no longer runs for those arrays.
   for (uint32_t k = 0; k < 4 * n; ++k) bad = simde_mm_or_ps(bad, simde_mm_cmpunord_ps(res[k], res[k]));
   if (simde_mm_movemask_ps(bad) != 0) {
     if (s.Open()) return true;
     __imp__sub_82456D90(ctx, base);
     return true;
   }
+#else
+  (void)bad;
+#endif
   if (!s.Note(out, uint32_t(bytes))) [[unlikely]] return true;
   for (uint32_t k = 0; k < 4 * n; ++k) StoreV(base, out + 16u * k, res[k]);
   ::banjo::hot::Card(base, out, uint32_t(bytes));

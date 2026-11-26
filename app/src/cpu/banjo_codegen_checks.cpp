@@ -327,6 +327,10 @@ void RuntimeCensusReport(int seconds) {
                   "than 1 (the copy would newly take them) {}",
                   nx[27], nx[28]);
       REXLOG_INFO("[census] near-exact #43 (cumulative): exp memo hits {}, misses {} (cpu_nx_exp_memo)", nx[31], nx[32]);
+      // ssasr-nx (2026-11-26, the non-exact batch): what SSASR_NON_EXACT / SSASR_RELAXED_FLOATS would change.
+      REXLOG_INFO("[census] ssasr non-exact (cumulative): denormal singles through float copies {} | single ops with an "
+                  "input that is not a single {} of {}",
+                  nx[40], nx[41], nx[42]);
 #if !defined(__SWITCH__)
       CasCensusReport();  // blur-nx (2026-11-13, #32)
       REXLOG_INFO("[census] near-exact #57 / #34 (cumulative): single-object waits that succeeded {}, polls (a zero "

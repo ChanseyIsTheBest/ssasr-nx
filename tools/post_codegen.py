@@ -197,6 +197,10 @@ def main():
     # REX_FNEG_FUSED(...), the plain negation by default (the same code); CMake TW2DE_FNMADD_SIGN=ON (off by default)
     # gives the PowerPC's sign of zero and NaN (sdk/include/rex/ppc/fpu_fma.h). After fma_single.py, before the copies.
     run(tool('fnm_sign.py'), '--gen', gen)
+    # ssasr-nx (2026-11-26, the non-exact batch): the single operations single_floats.py could not prove single as
+    # REX_F*S_L macros, the same expression by default; CMake SSASR_RELAXED_FLOATS (REX_SSASR_SINGLE_LOOSE) computes them
+    # in float on the inputs rounded to single. Before the copies, so they take the same forms.
+    run(tool('ssasr_float_loose.py'), '--gen', gen)
     # sasrt-nx (2026-11-12, its docs/cpu-moonshots-1112.md idea 2; port 121): a vector load of a stack slot that four
     # 4-byte stores of the same block just wrote takes the stored values (the stores stay; REX_STACK_FWD4 checks the
     # address, REX_STACK_FWD_VERIFY compares with the real load in the hooked builds). Before the copies, so they take
@@ -283,6 +287,9 @@ def main():
     # the second batch's natives from their copies (app/src/cpu/hot/ssasr_natives.txt -> app/generated/hot/
     # ssasr_native_<FUNC>.h and ssasr_natives_all.h)
     run(tool('ssasr_native_gen.py'), '--list')
+    # ssasr-nx (2026-11-26, the non-exact batch rows 4-5): the same exact rewrites (vector copies as bytes, stack loads
+    # taking the stored value) in every copy's running form; last, after the generators that check a copy's text.
+    run(tool('ssasr_copy_rewrites.py'))
     config = open(os.path.join(APP, 'renut_config.toml'), encoding='utf-8').read()
     extras = [name for key, name in (('non_volatile_as_local', 'non-volatile locals'), ('non_argument_as_local', 'non-argument locals'),
                                      ('fp_mode_lookahead', 'fp mode lookahead'), ('div_inline', 'CPU rounds 1-3'))

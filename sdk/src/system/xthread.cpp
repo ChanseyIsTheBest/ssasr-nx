@@ -580,7 +580,12 @@ X_STATUS XThread::Create() {
 
   // Set the thread name based on host ID (for easier debugging).
   if (thread_name_.empty()) {
-    set_name(fmt::format("XThread{:04X}", thread_->system_id()));
+    // ssasr-nx (2026-11-26): the start address in the name, so switch_thread_cores / switch_thread_priorities can place
+    // an unnamed guest thread by it ("@XXXXXXXX=..."); first, because the Switch keeps a thread's first 15 characters
+    // (threading_posix.cpp set_name). The log names each such thread once.
+    set_name(fmt::format("XT@{:08X}#{:04X}", creation_params_.start_address, thread_->system_id()));
+    REXSYS_INFO("[threads] guest thread {} starts at {:08X} (xapi startup {:08X})", thread_name_,
+                creation_params_.start_address, creation_params_.xapi_thread_startup);
   }
 
 #if !REX_PLATFORM_SWITCH

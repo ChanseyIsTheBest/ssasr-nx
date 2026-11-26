@@ -1150,3 +1150,82 @@ thread waits for the renderer 5.5 % of the time: the race is the main thread's. 
 25-30 ms behind it: a 30 fps floor needs the main thread's heavy-window frame cut by about 5 ms, and the render
 thread's and GPU's close to it too. The natives' 0.7 ms on the main thread and 2 ms on the audio thread (which shares
 cores 0-2 with it) are real and measured; they are a few per cent of the main thread's 26-38 ms.
+
+## The non-exact batch (2026-11-26, 16:30 on; the user: "do all 30 in one big batch please try as many non exact things we need as much performance as we can get")
+
+The combined table's 30 rows (the codegen ideas, the non-exact ones and the float ones, audited against the code). Two
+switches, both OFF by default (app/CMakeLists.txt): SSASR_RELAXED_FLOATS (float results may differ in their last
+bits: the picture can change, so the user's decision) and SSASR_NON_EXACT (results the same in practice). The test
+build has both on, with the existing non-exact switches set by name in its folder.
+
+Done:
+- Row 1 (register hand-over, loose form): the existing #232 "ABI trust" (BLUR_LOCALIZE_ABI_TRUST=1 at post-codegen):
+  658 non-volatile reloads left out after 202 real calls in the copies.
+- Row 2 (guest stack traffic): the existing global switches BANJO_GEN_NV_SAVES_ELIDE, BANJO_GEN_BACK_CHAIN_ELIDE,
+  BANJO_GEN_LR_MOVES_ELIDE and SASRT_HOT_LR_ELIDE on; and Blur's near-exact #9 (BLUR_NX_R1_ASSUME=1: 20,157 of 20,490
+  functions taken as keeping r1, against 8,264 proven; the PC check: 436 M calls, 0 differences).
+- Rows 3-5 (tools/ssasr_copy_rewrites.py): ssasr_native_gen.py's exact rewrites in every copy's running form (573
+  vector copies as their bytes, 481 stack loads taking the stored value, PowerPC's integer/float conversions through
+  the stack among them) and a loose form (51 more stack loads forwarded across stores not through r1, REX_SFWD_LOOSE).
+- Row 6 (relaxed natives): the inverse array's native without its NaN test (REX_SSASR_NAN_SIGN_FREE). The two natives
+  off for NaN signs stay off (five lists and the key tables for about 0.1 ms).
+- Row 7 (relaxed float flags): -ffp-contract=fast -fno-signed-zeros -freciprocal-math on the generated code and the
+  copies (SSASR_RELAXED_FLOATS), -fno-trapping-math (BANJO_GENERATED_NO_TRAPPING_MATH).
+- Row 13 (near-exact switches): the PC census of the race (out/pc_runs/verify_batch3): #1 signalling NaNs 0, #2 NaNs
+  into conversions 0, #17 division cases 0, #5 XER[SO] 0: on (BLUR_NX_ONLY with #19's traps); #41 float compares with
+  a NaN 39,206 and #42 vector max/min lanes 19,568 of 203 M: off.
+- Row 14 (single ops in float): tools/ssasr_float_loose.py (2,489 sites) and fmadds without the input test
+  (REX_SSASR_SINGLE_LOOSE); the census: 28,140 of 129 M single operations had an input that is not a single.
+- Rows 16 and 18 (threads): unnamed guest threads named XT@<start address>#<id> (xthread.cpp; the Switch keeps a
+  thread name's first 15 characters) and '@' entries in switch_thread_cores / switch_thread_priorities matched anywhere
+  in the name; the test toml puts the game's audio thread (start 8236AD28) on core 3 and the main thread at 0x3A. The
+  first console race showed neither applied: the tables were parsed once, at the first thread's name, before the
+  config file was read (threading_switch.cpp now parses them again when the keys' text changes); the second race had
+  both (the main thread at 0x3A, the audio thread on core 3 with mask 0x8).
+- Row 20 (indirect calls): 251 sites as guarded direct calls from the PC census (app/indirect_promotions.txt, 81.5 %
+  of 109.6 M indirect calls).
+- Row 25: 101 more bulk copies from rc9's race (1,103).
+- Row 29: the natives without their key test in the in-place build (REX_SSASR_NATIVES_FIXED, exact).
+- Row 30: VMX estimates with one Newton step (REX_VMX_ESTIMATE_ONE_STEP).
+- Row 10 (the audio thread): the reverb's native compiles with the relaxed flags; its copies came with row 25.
+
+Taken back after the census: row 27 (a denormal single through a float copy pair read as zero): 467,812 in the race,
+and those pairs move any 4 bytes (a small integer is a denormal single).
+
+Not done, and why:
+- Row 8 (the game's C library on the SDK's): its [rexcrt] table needs each function found by hand; only memcpy is hot,
+  and it has a native.
+- Row 26 (inline through observing hooks): the hooks under the hot copies are Renut's D3D replacements.
+- Rows 9 and 23 (audits): the matrix builder native spills 278 vector registers in 3,853 instructions (fixing it is a
+  rewrite of the native); the hot VMX ops are already NEON forms (dot products, conversions).
+- Rows 11 (memoisation), 12 (constants straight to the renderer), 15 (double operations in float), 17 (write-once
+  globals), 19 (loop versioning), 21 (v64-v127 as locals), 22 (pinned base / ctx), 24 (narrower loop barriers) and 28
+  (atomics in copies): each a project of its own (generator or renderer changes, a census tool, or a new proof).
+
+**Checked.** The PC (out/pc_runs/verify_batch3: the race script, the dense guard, the reverb's hook off; relaxed floats
+off so the census could count them): 231.9 M calls compared, 1,097 of the 1,103 bulk copies reached, 1 difference
+(the inverse array's native calling the original for an array over 128 transforms: its fallback, as designed) and the
+same two "stores before the stop" notes on the audio functions as every earlier run; the r1 assumption checked on
+436 M calls, 0 differences; the picture as before. Ryujinx ran the race (out/emu_runs/emu_batch3, emu_batch3b); its
+black or half-drawn captures are the emulator's with any release NRO (rc7's emu_cup4-7 show the same), not this batch.
+
+**On the console** (stock clocks, handheld 1280x720, the 8-car Seaside Hill race, 200 s from the race's start; the
+windows from the race start after the countdown in each log: rc9 26-44, the batch 14-32 and 12-30):
+
+| the race | rc9 | the batch, threads not placed (rc10) | the batch, threads placed (rc10b) |
+|---|---|---|---|
+| fps (frames over time) | 32.7 (30.5 ms) | 34.6 (28.9 ms) | **34.9 (28.7 ms)** |
+| draws a frame | 1,055 | 1,044 | 1,070 |
+| GPU a frame | 25.13 ms | 24.33 ms | 24.56 ms |
+| render thread a frame | 16.75 ms | 15.79 ms | 16.43 ms |
+| 1 % low (window mean) / 99th percentile | 20.5 fps / 48.3 ms | 20.9 / 50.1 | 21.0 / 45.9 |
+| main thread CPU a frame | 27.36 ms | 26.13 | **25.90** |
+| render thread CPU a frame | 19.03 | 18.38 | 18.53 |
+| the audio thread | 8.79 | 7.88 | 7.16 (on core 3) |
+| XMA decoder | 4.26 | 3.64 | 3.11 |
+
+The batch: +2.2 fps (+6.7 %), 1.8 ms off the average frame, the main thread 1.46 ms (5.3 %) lighter a frame. The
+threads' placement adds little (within the run-to-run spread) and fills core 3 (idle 9-17 % against 40 %: the audio
+thread takes most of it; Blur's first four-core run stuttered with a full core 3): its keys are in the test toml only.
+The relaxed floats' picture on the console: the menus and the race as before (no difference seen in the screenshots;
+not a pixel comparison). rc10b: builds/2026-11-26_1850_rc10b_nonexact (NRO md5 18cfed52..., the test toml beside it).

@@ -267,8 +267,15 @@ REX_SMALL_HELPER int64_t divd(int64_t n, int64_t d) noexcept {
 /// register is not read again.
 REX_SMALL_HELPER double SingleToDoublePure(uint32_t bits) noexcept {
   REX_DIET_CENSUS(4);
+#if defined(REX_SSASR_PURE_FLUSH) && defined(REX_FPCR_ONE_MODE)
+  // ssasr-nx (2026-11-26, SSASR_NON_EXACT): the plain conversion; in the one flush mode a denormal single reads as zero
+  // (the Xenon's scalar FPU keeps it). The census counts them (REX_NX_CENSUS 40) on the PC.
+  REX_NX_CENSUS_IF((bits & 0x7F800000u) == 0 && (bits & 0x007FFFFFu) != 0, 40);
+  return double(std::bit_cast<float>(bits));
+#endif
   const uint32_t fraction = bits & 0x007FFFFFu;
   if ((bits & 0x7F800000u) == 0 && fraction != 0) [[unlikely]] {
+    REX_NX_CENSUS(40);  // ssasr-nx (2026-11-26): a denormal single through a float copy (REX_SSASR_PURE_FLUSH reads it as 0)
     const int shift = __builtin_clz(fraction) - 8;  // 1..23: brings the leading one to bit 23
     const uint64_t exponent = uint64_t(1023 - 126 - shift);
     const uint64_t mantissa = uint64_t((fraction << shift) & 0x007FFFFFu) << 29;

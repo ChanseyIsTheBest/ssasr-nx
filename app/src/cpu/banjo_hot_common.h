@@ -210,6 +210,16 @@ struct Counting {
   (s.Note((u32)(r) + (u32)(d), 4) ? (void)(REX_STORE_D_F32ANY(r, d, v), REX_CARD((u32)(r) + (u32)(d))) : (void)0)
 // sasrt-nx (2026-11-11, port 74; its idea 52): a prefetch of the guest node a pointer-chasing loop just loaded
 // (tools/localize_native.py, PREFETCH). A hint: it cannot fault. CMake SASRT_HOT_PREFETCH=OFF: nothing.
+// ssasr-nx (2026-11-26, the non-exact batch row 3; tools/ssasr_copy_rewrites.py): a stack word's load back across stores
+// that do not go through r1. REX_SSASR_FWD_LOOSE (CMake SSASR_NON_EXACT): the stored value (the frame assumed not
+// written through the guest's other pointers; the guard compares); otherwise the load, as before.
+#ifndef REX_SFWD_LOOSE
+#if defined(REX_SSASR_FWD_LOOSE)
+#define REX_SFWD_LOOSE(stored, load) (stored)
+#else
+#define REX_SFWD_LOOSE(stored, load) (load)
+#endif
+#endif
 #ifndef REX_PREFETCH_GUEST
 #if defined(SASRT_HOT_PREFETCH_OFF)
 #define REX_PREFETCH_GUEST(a) ((void)0)
