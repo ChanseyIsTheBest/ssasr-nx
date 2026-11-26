@@ -168,3 +168,12 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   to 1.08 us a draw (rc10b 1.01, the first form 1.41). builds/2026-11-26_2245_batch4 (md5 9b583ab2) and
   2026-11-26_2320_batch4b (md5 2d5a472d). Disk: 9.6 GB of superseded packages, build trees and run captures deleted
   at the user's word.
+- 2026-11-27 from 23:50, batch 5 (the user: "Work on all 190 ideas besides the one i exvluded you have 24 hours ...
+  any ideas you find or come up along the way please add", the console exclusively for 24 hours): the host items in
+  code (H2-H90 behind ssasr_renut_host50) and the N items found by new censuses (instruction classes, addressing
+  forms, a false-sharing sweep, the dirty tags, the system allocations, the GPU breakdown); the codegen items the
+  censuses showed empty marked with their numbers (out/batch5_plan.md). Thirteen console races of builds 5A-5J (one
+  build raced twice for the spread): 34.4-35.0 fps over the race's 19 windows from the start, batch 4d 34.3: parity;
+  N20 and N23 measured and off by default; the thread placement neutral. PC verify races (b5_verify, b5c_verify,
+  b5g_verify): the four known artefacts, no delta or mark miss. Commits 9d3e9de3, 535f4e34 (local, not pushed).
+  builds/2026-11-27_0235_batch5j (md5 bfc2230b).

@@ -1391,3 +1391,67 @@ drive; a draw's cost is the fair measure for the capture. The race start (all ei
 game thread's limit: 44 ms a frame, its per-draw work doubled (rc10b: 21.1 fps there too). The boot self-check: 44,582
 of 44,582 as expected once it takes REX_SSASR_SINGLE_LOOSE's fmadds form as the expected one (it had reported 200
 differences at every start since batch 3's relaxed floats).
+
+## Batch 5: the 190 ideas and the ones found on the way (2026-11-27, from 23:50; the user: "Work on all 190 ideas besides the one i exvluded you have 24 hours try to do thr biggest as posible any ideas you find or come up along the way please add", the console exclusively)
+
+The lists: C1-C100 (codegen and game code; no compiler flags, PGO/LTO or inlining; non-exact with a census), H2-H90
+(the game thread's host code; H1 and H30 excluded: work moved to the render thread), N1... found on the way. Each
+item's status and reason: out/batch5_plan.md (not committed). The runtime items sit behind ssasr_renut_host50 (H(n) =
+100 + n, N(n) = 300 + n; ssasr_renut_host50_off lists any left as before, "45,320,323" by default).
+
+### What the censuses showed (the console's race windows; scratchpad tools named in the plan)
+
+- **Instruction classes** of the game thread's samples (batch4d, 5,096): loads 43.4 %, fp/simd loads 12.2 %, integer
+  immediates 11.5 %, stores 10.7 %, fp/simd stores 5.1 %, vector 4.6 %, branches 1.9 %, exclusives/acquires 1.7 %,
+  byte swaps 0.7 %, fcvt 0.1 %, barriers about 0. Memory-bound: the micro-codegen ideas (C2-C4, C13, C14, C30) have
+  nothing to take.
+- **By addressing form and function kind** (5B): copies 31.2 % of the samples, in-place copies 22.9 %, plain generated
+  code 7.7 %, host 19.1 %, natives 19.1 %. PPCContext loads and stores 11.5 % (copies 4.8, in-place 4.2, natives 2.5),
+  at the biggest functions' entries and exits: what the whole-program liveness keeps after its trims (3,917 return
+  write-backs and 1,528 hand-over stores already out: MSVC's link-time code generation reads registers across calls).
+- **The flat profile**: no instruction above 1.2 % of the game thread; the top functions' hottest instructions 7-13
+  samples. A draw costs the game thread ~13 us in the heavy windows: ~4.4 host, ~8.6 game code.
+- **False sharing** (a sweep of the game thread's loads of globals with their cache-line mates): g_waiting with
+  g_started/g_accepting; g_notify_idle/g_wake_batch with the render thread's g_chain_seq_counter (then with video.cpp's
+  .data); g_chain_tags_apart_slot with the render chain's dirty masks; g_note_last_device with its id/count/number.
+  Each now on a line of its own (N6, N7, N9/N10, N17).
+- **The push's stall**: 54-59 samples (1.2 %) on the first load after the publish's stlr, whatever that load is (a word
+  alone on its line too): the A57 waits for the stores before the release, and dmb ishst + str waits the same (N20, off).
+- **The dirty tags** (N13): 61-84 % of the marked deltas carry one; fetch bit 3.31 in 95 % of them, state bits 2.17 and
+  2.10 in 57-85 %; any state bit compares the 17 render-state chunks (10.6 compared and 3.7 taken a delta on the console).
+  The game's own D3D library sets them (scratchpad tag_writers.py): the leaf setters store a few fields through r3
+  (2.17: sub_82125548 stores 0x2EFC alone; 2.10: the blend setters 0x2938, 0x2958-0x2960, 0x2EF8/0x2EFC), but 107 other
+  writes OR masks built at run time (sub_82120090 shifts by a register) or set whole words: a per-bit map cannot be shown
+  complete (N18, no).
+- **System allocations** (H27, a census build): 173-263 a second on the game thread, pooled captures growing (deferred
+  vertices 9-12 KB, narrowed devices and whole snapshots 12,888 B, deltas 1-3 KB, UP vertices 5-8 KB). Keeping big
+  captures apart (N23) removed none of _malloc_r's 0.16-0.25 ms and its four races ran 0.7 ms a frame slower: off.
+- **The GPU** (5E, the blocks at or above 20 ms: 25.0 ms a frame): the 1280x720 scene 10.7, depth resolves 3.0, SMAA 2.3,
+  1280x736 draws 2.1, colour resolves 1.6, 640x360 post 1.2, the shadow map 0.8. The lighter race windows (650-850
+  draws) are GPU-bound (the game thread waits on Swap's frames-ahead limit up to 20 % of a window); the start (1,400-
+  1,900 draws) the game thread's (~38 ms). Depth compression off (lossless): 0.7 ms slower. The depth hand-over is never
+  taken: the shadow map resolves into a stacked texture's slice, the scene depth needs its words (5I's diagnostic).
+
+### In code (exact; each with its switch)
+
+H2/H3 (the chain slot's setter tags kept apart), H5 (mark check every 256), H9 (LastBindingOf's answer kept while no
+binding changed), H12 (a plain draw written into its ring slot), H19/H20, H26 (128-512 B guest memcpy in 64-byte blocks),
+H31/H32 (the delta shadow placed and prefetched), H38, H72, H81 (the deferred map's lock one word), H84 (small-block
+batches of 128), H61 (230 setter/getter hooks reach their argument registers alone in the copier), H6, H10, H13, H17;
+N4 (g_waiting read only where a draw can wake), N5, N6, N7, N9/N10, N14, N15 (QueueDraw's captures queued without the
+narrowed flag's line: 0.50 -> 0.33 ms a frame), N16, N17; censuses N13 and H27. Off by default after measuring: N20, N23.
+The thread placement (N1: the game thread alone on core 0) measured neutral (a lighter drive had looked like 6 ms).
+
+### On the console (Seaside Hill, stock clocks, the 200 s drive; the race's 19 windows from its start)
+
+| build | fps | draws a frame | render thread | GPU | frame at 1,200 draws (fit) |
+|---|---|---|---|---|---|
+| batch 4d | 34.3 | 1,072 | 16.32 | 24.68 | 30.8 |
+| 5B | 34.9 | 1,084 | 16.47 | 24.86 | 30.1 |
+| 5E | 34.9 | 1,056 | 15.83 | 24.87 | 30.5 |
+| 5F / again | 35.0 / 34.5 | 1,032 / 1,034 | 15.08 / 15.56 | 24.64 / 24.55 | 31.1 / 31.3 |
+| 5G-5I (N23 on) | 33.4-34.3 | 1,030-1,053 | 15.9-16.2 | 24.6-24.9 | 31.7-32.6 |
+| 5J | 34.4 | 1,040 | 16.26 | 24.61 | 31.7 |
+
+Parity with batch 4: the host items together are about 2 % of the host time (4.38 ms per 1,000 draws against 4.46),
+below one race's spread. builds/2026-11-27_0235_batch5j (md5 bfc2230b), commits 9d3e9de3 and 535f4e34.
