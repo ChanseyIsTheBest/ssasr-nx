@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
+#include <memory>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -110,8 +112,15 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+// ssasr-nx (2026-11-27, loads batch L123): the closure behind a pointer (a std::function item is rare: the race's pushes
+// are 100 % plain), so that an item is 48 bytes and a ring slot with its sequence one cache line (it was 72 and two):
+// half the lines a push writes and the render thread reads.
+using Work = std::unique_ptr<std::function<void()>>;
+inline Work MakeWork(std::function<void()> &&f) {
+  return f ? std::make_unique<std::function<void()>>(std::move(f)) : Work();
+}
 struct Item {
-  std::function<void()> work;
+  Work work;
   bool locked = true;  // run with State().mutex held
   const void *prefetch[2] = {};  // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_prefetch_next): fetched while the item before runs
   // ssasr-nx (2026-11-26, batch 4 #1): a plain item instead (QueuePrefetchedPlain: the game's draws): a function and
@@ -129,8 +138,7 @@ inline void PrefetchItem(const Item &item) {
     // caller, QueueCapture): its call's second line (with its binding) and its stack headers' count (blur-nx's, port 76),
     // which the lambda reads first. (sasrt-nx's +320 and +384, its recorded surfaces' headers, are the stack headers'
     // own here, read only when the count is not 0: not fetched.)
-    __builtin_prefetch(a + 128);
-    __builtin_prefetch(a + 256);
+    __builtin_prefetch(a + 128);  // (and the stack headers' count: on this line since loads batch L122, not at +256)
   }
   if (const auto *b = static_cast<const char *>(item.prefetch[1])) {
     __builtin_prefetch(b);
@@ -230,7 +238,10 @@ size_t &g_wake_batch = g_push_config.wake_batch;
 // of its sequence. A push now prefetches the slot kRingAhead positions on for writing, a few draws before it needs it,
 // and the ring is 16,384 slots (1 MB): still more than two frames of the two-player race's items (about 3,500 a frame),
 // so that a pusher never waits on a full ring while it may hold a lock the render thread's item needs.
-constexpr uint64_t kRingSlots = uint64_t(1) << 14;
+// ssasr-nx (2026-11-27, loads batch L94): 8,192 one-line slots (512 KB; it was 16,384 of two lines, 2 MB, the size of
+// the cores' shared L2, a slot coming round again eight frames later, long gone from it): still more than three frames
+// of this race's items (~2,400 a frame at its start).
+constexpr uint64_t kRingSlots = uint64_t(1) << 13;
 constexpr uint64_t kRingAhead = 8;
 // ssasr-nx (2026-11-27, batch 5 N20): the publish as dmb ishst and a plain store (AArch64 only; elsewhere the release).
 #if defined(__aarch64__)
@@ -242,6 +253,7 @@ struct alignas(64) RingSlot {
   std::atomic<uint64_t> seq{0};
   Item item;
 };
+static_assert(sizeof(RingSlot) == 64, "a ring slot is one cache line (L123)");
 RingSlot *g_ring = nullptr;                      // made by Start, before the thread runs
 // ssasr-nx (2026-11-27, batch 5 N4): with the pushers' first position whose draw may need a wake (PushRingWith) on the
 // same line, which only the pushers write (a thread_local was a call at every push on the Switch: __aarch64_read_tp).
@@ -320,9 +332,9 @@ void Execute(Item &item) {
   }
   if (item.locked) {
     std::lock_guard lock(State().mutex);
-    item.work();
+    (*item.work)();
   } else {
-    item.work();
+    (*item.work)();
   }
 }
 
@@ -641,7 +653,7 @@ template <typename Fill>
   // ssasr-nx (2026-11-27, batch 5 N5): and its second line (a slot is 128 bytes: a plain draw's last two words, at 64
   // and 72, are there). The console's batch4d profile: 42 of PushRing's 75 samples on the ldar of g_waiting after the
   // publish, which waits for the fill's stores, the second line's a miss on the line the render thread wrote last.
-  if (::ssasr::host50::On(::ssasr::host50::N(5)))
+  if (sizeof(RingSlot) > 64 && ::ssasr::host50::On(::ssasr::host50::N(5)))  // (L123: a slot is one line now)
     __builtin_prefetch(reinterpret_cast<const char *>(&g_ring[(pos + kRingAhead) & (kRingSlots - 1)]) + 64, 1);
   fill(slot->item);
   // Published, then g_waiting read: a sequentially consistent store and load (stlr, ldar: no dmb), RunRing's order.
@@ -732,7 +744,7 @@ void Push(std::function<void()> work, bool locked, const void *prefetch0 = nullp
   if (!g_started.load(std::memory_order_acquire)) [[unlikely]]
     Start();  // bangaio-nx (2026-10-29, v6): only until it has run (g_started; acquire since port 105's ring)
   if (LockfreeOn()) {  // dishonored-nx (port 105, dishonored_renut_lockfree_queue)
-    Item item{std::move(work), locked, {prefetch0, prefetch1}};
+    Item item{MakeWork(std::move(work)), locked, {prefetch0, prefetch1}};
     if (g_accepting.load(std::memory_order_acquire) && PushRing(std::move(item), draw))
       return;
     // Stopping, or the render thread's own item in a full ring: run here, as a push while stopping did.
@@ -743,7 +755,7 @@ void Push(std::function<void()> work, bool locked, const void *prefetch0 = nullp
     std::unique_lock lock(g_mutex);
     // (Work queued by the render thread's own work runs after it.)
     if (g_running && !g_stopping) {
-      g_queue.push_back({std::move(work), locked, {prefetch0, prefetch1}});
+      g_queue.push_back({MakeWork(std::move(work)), locked, {prefetch0, prefetch1}});
       ++g_items_queued;
       // banjo-nx (from sa2-nx) (banjo_renut_wake_batch): a draw wakes a sleeping render thread once enough are queued.
       const bool wake = (g_render_waiting && (!draw || g_queue.size() >= WakeBatch())) ||
@@ -755,7 +767,7 @@ void Push(std::function<void()> work, bool locked, const void *prefetch0 = nullp
     }
   }
   // Shutting down: nothing takes work any more, so run it here.
-  Item item{std::move(work), locked, {}};
+  Item item{MakeWork(std::move(work)), locked, {}};
   Execute(item);
 }
 

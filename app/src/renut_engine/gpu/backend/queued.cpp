@@ -149,13 +149,24 @@ namespace {
 enum class SnapshotKind : u8 { Whole, Rebase, Delta };
 
 // What a queued draw reads besides guest memory the game keeps until a fence.
+// ssasr-nx (2026-11-27, loads batch L122): what every draw writes on the game thread and reads on the render thread first,
+// on the record's first three cache lines (the state, the call, the bind, the kind, the narrowed flag, the vertex and
+// index storage, the stack headers' count); the clears' and resolves' arguments, the verify copy, the pool's byte count
+// and the narrowed device after them. A draw touched five lines of it before (0, 1, 2, the stack headers' at 4, the
+// narrowed flag's at 7). The render thread's give-back now writes only the cold line of 'held' (L93: CapturePool).
 struct DrawCapture {
   std::vector<u8> state;  // the device, kDeviceSnapshotSize bytes (or a delta: SnapshotKind)
-  std::vector<u8> vertices, indices;
-  SnapshotKind snapshot = SnapshotKind::Whole;  // banjo-nx (2026-10-20, from sa2-nx)
-  std::vector<u8> verify;  // banjo-nx (from sa2-nx): the whole device as well (banjo_renut_snapshot_deltas_verify)
   DrawCall call;
   u32 binding = 0;  // halo3-nx (2026-11-03, banjo_renut_recorded_binds): the shader's bind at the draw (LastBindingOf)
+  SnapshotKind snapshot = SnapshotKind::Whole;  // banjo-nx (2026-10-20, from sa2-nx)
+  // blur-nx (2026-11-13, #13, banjo_renut_deferred_narrow): 'narrowed' says the draw reads 'narrow' (below) instead of
+  // 'state' (cleared when the capture is taken from the pool again: L93).
+  bool narrowed = false;
+  std::vector<u8> vertices, indices;
+  // blur-nx (2026-11-10, port 76; its key 215: blur_renut_stack_surface_headers): the headers of the stack surfaces bound
+  // as targets when this draw, clear or resolve was captured (render/surfaces.h); count 0 nearly always.
+  StackHeaderSet stack_headers;
+  std::vector<u8> verify;  // banjo-nx (from sa2-nx): the whole device as well (banjo_renut_snapshot_deltas_verify)
   // banjo-nx (2026-10-19, CPU proposal 23): a queued clear's or resolve's arguments. They come from the same pool as
   // the draws' captures: each made three heap allocations on the game thread (its arguments, a device snapshot, a
   // closure too large for std::function's own storage), freed on the render thread through the one malloc lock.
@@ -171,14 +182,9 @@ struct DrawCapture {
   u32 resolve_targets[kResolveTargetWords] = {};  // blur-nx (2026-11-13, M-35): a resolve's device words (draw.h)
   float clear_viewport[4] = {};                    // blur-nx (2026-11-13, #55): a clear's viewport (draw.h)
   u32 held = 0;  // bangaio-nx (2026-10-29): the bytes it holds, set when it goes back to the pool (CapturePool::Give)
-  // blur-nx (2026-11-10, port 76; its key 215: blur_renut_stack_surface_headers): the headers of the stack surfaces bound
-  // as targets when this draw, clear or resolve was captured (render/surfaces.h); count 0 nearly always.
-  StackHeaderSet stack_headers;
   // blur-nx (2026-11-13, #13, banjo_renut_deferred_narrow): a narrowed whole capture's device (allocated once per
-  // pooled capture, not initialised: a narrowed capture writes every byte the render thread reads); 'narrowed' says the
-  // draw reads it instead of 'state' (cleared when the capture goes back to the pool).
+  // pooled capture, not initialised: a narrowed capture writes every byte the render thread reads).
   std::unique_ptr<u8[]> narrow;
-  bool narrowed = false;
   // blur-nx (2026-11-13, #13's fix): the cache entries whose registers a narrowed capture holds (NarrowCheckLocked).
   const ShaderCacheEntry *narrow_vs = nullptr;
   const ShaderCacheEntry *narrow_ps = nullptr;
@@ -219,6 +225,7 @@ public:
         DrawCapture *capture = big_.back();
         big_.pop_back();
         DropHeldLocked(big_held_, 1);
+        Fresh(*capture);  // L93
         return capture;
       }
     }
@@ -247,6 +254,7 @@ public:
       if (!taken.empty()) {
         DrawCapture *capture = taken.back();
         taken.pop_back();
+        Fresh(*capture);  // L93
         // bangaio-nx (2026-10-29, ARM): the next draw's capture, last written by the render thread on another core, is
         // fetched for writing while the game runs to that draw (its first lines read in CaptureDelta were a miss each
         // draw in the v4 console profile).
@@ -254,11 +262,8 @@ public:
           const char *next = reinterpret_cast<const char *>(taken.back());
           __builtin_prefetch(next, 1);
           __builtin_prefetch(next + 64, 1);
+          // (sasrt-nx's C8 fetched +256 too, the stack headers' count: it is on the third line now, L122)
           __builtin_prefetch(next + 128, 1);
-          // sasrt-nx (2026-11-12, batch C/D, item C8; port 93): the line of the stack headers' count, which
-          // CaptureStackHeaders writes at every capture (sasrt-nx's +320 and +384, its recorded surfaces, are the
-          // stack headers' own here, written only for a stack surface: not fetched)
-          __builtin_prefetch(next + 256, 1);
         }
         return capture;
       }
@@ -270,6 +275,7 @@ public:
         DrawCapture *capture = free_.back();
         free_.pop_back();
         DropHeldLocked(free_held_, 1);
+        Fresh(*capture);  // L93
         return capture;
       }
     }
@@ -283,9 +289,11 @@ public:
     if (!capture)
       return;
     if (banjo::renut_gpu::CapturePoolOn()) {
-      capture->vertices.clear();
-      capture->indices.clear();
-      capture->narrowed = false;  // blur-nx (2026-11-13, #13)
+      if (!render_thread) {  // ssasr-nx (loads batch L93): the render thread's are emptied when taken again (Fresh)
+        capture->vertices.clear();
+        capture->indices.clear();
+        capture->narrowed = false;  // blur-nx (2026-11-13, #13)
+      }
       capture->held = HeldBytes(*capture);  // its lines are this thread's now: not read again under the lock
       if (CaptureBatchesOn() && render_thread) {
         std::vector<DrawCapture *> &given = render_given_;
@@ -344,6 +352,17 @@ private:
     held.push_back(c->held);
     held_ += c->held;
     return true;
+  }
+  // ssasr-nx (2026-11-27, loads batch L93): a capture leaving the pool emptied of the last draw's vertices and narrowed
+  // flag (on the game thread, which writes these lines next anyway; the render thread's give-back left them as it read
+  // them). Each written only when not already so.
+  static void Fresh(DrawCapture &c) {
+    if (!c.vertices.empty())
+      c.vertices.clear();
+    if (!c.indices.empty())
+      c.indices.clear();
+    if (c.narrowed)
+      c.narrowed = false;
   }
   // N23: a capture that holds a whole device's state, a narrowed device or a Begin*Vertices draw's vertices.
   static bool IsBig(const DrawCapture &c) {
