@@ -35,6 +35,8 @@ bool IsRecordingCommandBuffer(u32 device_va);
 // halo3-nx (2026-11-03, banjo_renut_recorded_binds; d3d/hooks/shader.cpp): a game thread, at a draw: the id of the
 // D3DVertexShader_Bind its shader has now (0: none). The render thread, before that draw: the shader record takes it.
 u32 LastBindingOf(u32 shader_va);
+// ssasr-nx (2026-11-27, batch 5 H9): raised when a shader's last binding may have changed (d3d/hooks/shader.cpp).
+extern std::atomic<uint32_t> g_last_binding_gen;
 void ApplyBindingLocked(u32 id);
 
 // After the original BeginCommandBuffer: drops what the buffer held before.

@@ -2946,6 +2946,15 @@ template <class S>
     detail::CopySmall(to, from, n);
   } else if (n <= 128) {
     detail::CopyMedium(to, from, n);
+  } else if (n <= 512) {
+    // ssasr-nx (2026-11-27, batch 5 H26): 64-byte blocks at a fixed size (inline vector pairs), then the tail, instead of
+    // the C library's memcpy (a call and its size dispatch; the race's unnamed 0.6 ms was that function). The ranges
+    // do not overlap (tested above), so the bytes are memcpy's.
+    uint32_t k = 0;
+    for (; k + 64 <= n; k += 64)
+      std::memcpy(to + k, from + k, 64);
+    if (k < n)
+      detail::CopySmall(to + k, from + k, n - k);
   } else {
     std::memcpy(to, from, n);
   }

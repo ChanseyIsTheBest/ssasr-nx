@@ -156,6 +156,19 @@ inline bool TakeTouches(u32 va, uint64_t *chunks) {
   return true;
 }
 
+// ssasr-nx (2026-11-27, batch 5; out/batch5_plan.md), set by the delta chain (backend/queued.cpp) for the drawing
+// device's touch slot (a sink) while its marked deltas run:
+//  H2/H3: the setters of that slot keep their dirty tags (m_Pending words 2-4) out of the device, as a recording
+//    device's do (g_tags_apart): every byte they write is marked already, and a tag made the capture compare all the
+//    chunks it may stand for (the 17 render-state chunks for any state tag). The tags in the device are then the
+//    game's own inline writes' alone. Nothing else reads the drawing device's tags (ClearPending and the capture
+//    clear them at every draw).
+//  H31: a new mark asks for the chain's shadow line of the same offset, so the capture's compare finds both lines
+//    in the cache (its hottest samples were waits on those loads).
+inline u32 g_chain_tags_apart_slot = ~0u;
+inline u32 g_chain_prefetch_slot = ~0u;
+inline const u8 *g_chain_shadow = nullptr;
+
 // A guest D3D device's bytes, big-endian guest memory. banjo-nx (2026-10-26): 'slot' fills what was padding, so the
 // struct stays 16 bytes (two registers in an AArch64 call; a 24-byte one would go through memory).
 // ssasr-nx (2026-11-26, batch 4 #42): the members always inline (every setter is made of them).
@@ -168,7 +181,11 @@ struct Device {
 
   // banjo-nx (2026-10-26, banjo_renut_tags): marks the chunks written. For a constant offset the bit is a constant (and
   // nothing for an offset outside the chunks). No test: a device without a slot marks its thread's sink.
-  [[gnu::always_inline]] void Touch(u32 offset) const { g_touch[slot].chunks |= TouchBit(offset); }
+  [[gnu::always_inline]] void Touch(u32 offset) const {
+    g_touch[slot].chunks |= TouchBit(offset);
+    if (slot == g_chain_prefetch_slot)  // ssasr-nx (2026-11-27, batch 5 H31)
+      __builtin_prefetch(g_chain_shadow + (offset & ~63u));
+  }
   [[gnu::always_inline]] void TouchRange(u32 offset, u32 size) const { g_touch[slot].chunks |= TouchBits(offset, size); }
   [[gnu::always_inline]] void TouchAll() const { g_touch[slot].chunks = ~uint64_t(0); }
   // banjo-nx (2026-10-26): before m_Pending words 2-4 are cleared other than by an op (TagChunks).
@@ -213,7 +230,8 @@ struct Device {
   [[gnu::always_inline]] u64 Pending(u32 word) const { return Q(word * 8); }
   [[gnu::always_inline]] void SetPending(u32 word, u64 value) { SetQ(word * 8, value); }
   [[gnu::always_inline]] void Dirty(u32 word, u64 bits) {
-    if (word >= 2 && g_tags_apart && slot - 1 < kTouchSlots - 1)  // banjo-nx (2026-10-26): banjo_renut_tags_apart
+    // banjo-nx (2026-10-26): banjo_renut_tags_apart; ssasr-nx (2026-11-27, batch 5 H2/H3): the drawing device's too
+    if (word >= 2 && g_tags_apart && (slot - 1 < kTouchSlots - 1 || slot == g_chain_tags_apart_slot))
       return;
     SetPending(word, Pending(word) | bits);
   }

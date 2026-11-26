@@ -1,6 +1,7 @@
 // ssasr-nx (2026-11-26, batch 4): the game thread's host code, the 50 ideas' switches and census (ssasr_host50.h).
 #include "renut_engine/gpu/ssasr_host50.h"
 
+#include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <string>
@@ -34,11 +35,20 @@ REXCVAR_DEFINE_BOOL(ssasr_renut_host50_census, false, "Banjo/Diagnostics",
                     "ssasr_renut_host50's census: one 10 s line (the marks, the constant groups, the setters' time "
                     "and calls that changed nothing, the pushes)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_INT32(ssasr_renut_host50_mark_check, 64, "Banjo/Enhancements",
+// ssasr-nx (2026-11-27, batch 5 H5): 256 (was 64): no miss in two console races and the PC verify after the
+// ClearPending fix; the check compares all 40 chunks.
+REXCVAR_DEFINE_INT32(ssasr_renut_host50_mark_check, 256, "Banjo/Enhancements",
                      "ssasr_renut_host50 #2 (CaptureDelta compares only the chunks the setters and the dirty tags "
                      "marked): every this many deltas one also compares every chunk; a change the marks missed turns "
                      "the marked compare off for the rest of the run (logged). 0: never checked")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+#if defined(__SWITCH__)
+namespace ssasr_alloc_census {  // blur_small_alloc.cpp (batch 5 H27)
+extern std::atomic<bool> g_on;
+std::string Report(double seconds);
+}  // namespace ssasr_alloc_census
+#endif
 
 namespace ssasr::host50 {
 
@@ -67,6 +77,9 @@ void LatchSwitches() {
   s.verify = REXCVAR_GET(ssasr_renut_host50_verify);
   s.census = REXCVAR_GET(ssasr_renut_host50_census);
   s.mark_check = REXCVAR_GET(ssasr_renut_host50_mark_check);
+#if defined(__SWITCH__)
+  ssasr_alloc_census::g_on.store(s.census, std::memory_order_relaxed);  // H27
+#endif
   g_switches = s;
   g_ready.store(true, std::memory_order_release);
 }
@@ -101,6 +114,66 @@ void MarksMissed(uint32_t chunk_offset, uint64_t marks) {
     g_marks_failed.store(true, std::memory_order_relaxed);
 }
 
+namespace {
+std::atomic<uint64_t> g_tag_count[192];
+std::atomic<uint64_t> g_tag_chunks[192];
+std::atomic<uint64_t> g_tag_deltas{0}, g_tag_free{0};
+// A touch bit's device offset (d3d_native.h MakeTouchTable: the fetch constants' twelve chunks from 0x480, then the
+// tail's from 0x2780).
+uint32_t TouchBitOffset(uint32_t b) {
+  return b < 12 ? 0x480 + 64 * b : 0x2780 + 64 * (b - 12);
+}
+}  // namespace
+
+void NoteTags(uint64_t states, uint64_t fetch, uint64_t misc, uint64_t unmarked_taken) {
+  if (!(states | fetch | misc)) {
+    g_tag_free.store(g_tag_free.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    return;
+  }
+  g_tag_deltas.store(g_tag_deltas.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  const uint64_t w[3] = {states, fetch, misc};
+  for (int k = 0; k < 3; ++k)
+    for (uint64_t m = w[k]; m; m &= m - 1) {
+      const int b = k * 64 + std::countr_zero(m);
+      g_tag_count[b].store(g_tag_count[b].load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+      g_tag_chunks[b].store(g_tag_chunks[b].load(std::memory_order_relaxed) | unmarked_taken,
+                            std::memory_order_relaxed);
+    }
+}
+
+namespace {
+// The census's N13 part: the deltas with a tag, then the bits by count (word.bit), each with the chunks seen (the
+// chunk sets are cumulative: kept from the start).
+std::string TagReport() {
+  const uint64_t with = g_tag_deltas.exchange(0, std::memory_order_relaxed);
+  const uint64_t without = g_tag_free.exchange(0, std::memory_order_relaxed);
+  uint64_t n[192];
+  for (int b = 0; b < 192; ++b)
+    n[b] = g_tag_count[b].exchange(0, std::memory_order_relaxed);
+  std::string out = fmt::format("; N13 tags: {:.1f} % of marked deltas with a tag",
+                                with + without ? 100.0 * double(with) / double(with + without) : 0.0);
+  for (int shown = 0; shown < 12; ++shown) {
+    int best = -1;
+    for (int b = 0; b < 192; ++b)
+      if (n[b] && (best < 0 || n[b] > n[best]))
+        best = b;
+    if (best < 0)
+      break;
+    out += fmt::format("{} {}.{} {:.1f} % [", shown ? "," : ":", 2 + best / 64, best % 64,
+                       with ? 100.0 * double(n[best]) / double(with) : 0.0);
+    const uint64_t chunks = g_tag_chunks[best].load(std::memory_order_relaxed);
+    bool first = true;
+    for (uint64_t m = chunks; m; m &= m - 1) {
+      out += fmt::format("{}{:X}", first ? "" : " ", TouchBitOffset(uint32_t(std::countr_zero(m))));
+      first = false;
+    }
+    out += "]";
+    n[best] = 0;
+  }
+  return out;
+}
+}  // namespace
+
 std::string Report(double seconds) {
   if (!CensusOn() || seconds <= 0.0)
     return {};
@@ -131,7 +204,12 @@ std::string Report(double seconds) {
       ns_each(c[kSamplerTicks], c[kSamplerCalls]), pct(c[kSamplerSame], c[kSamplerCalls]), per_s(c[kStateCalls]),
       ns_each(c[kStateTicks], c[kStateCalls]), per_s(c[kStreamCalls]), ns_each(c[kStreamTicks], c[kStreamCalls]),
       pct(c[kStreamSame], c[kStreamCalls]), per_s(c[kDrawCalls]), ns_each(c[kDrawTicks], c[kDrawCalls]),
-      ns_each(c[kCaptureTicks], c[kDrawCalls]), per_s(c[kPushes]), pct(c[kPlainPushes], c[kPushes]));
+      ns_each(c[kCaptureTicks], c[kDrawCalls]), per_s(c[kPushes]), pct(c[kPlainPushes], c[kPushes])) +
+         TagReport()
+#if defined(__SWITCH__)
+         + ssasr_alloc_census::Report(seconds)
+#endif
+      ;
 }
 
 }  // namespace ssasr::host50

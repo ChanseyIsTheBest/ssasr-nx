@@ -540,6 +540,11 @@ void DestroyShaderRecord(ShaderRecord *shader) {
 }
 
 // halo3-nx (2026-11-03, banjo_renut_recorded_binds): a shader's binds, each kept once, by id (index + 1).
+// ssasr-nx (2026-11-27, batch 5 H9): raised whenever a shader's last binding may have changed (NoteLastBindingFast),
+// so the draw hook can keep the answer of LastBindingOf for the vertex shader of the draw before
+// (backend/queued.cpp).
+std::atomic<uint32_t> g_last_binding_gen{0};
+
 namespace {
 struct RecordedBinding {
   u32 shader_va = 0;
@@ -570,18 +575,23 @@ bool BindingsLockFree() {
 
 // Under g_bindings_mutex.
 void NoteLastBindingFast(u32 shader_va, u32 id) {
-  if (g_last_binding_fast_full.load(std::memory_order_relaxed))
+  if (g_last_binding_fast_full.load(std::memory_order_relaxed)) {
+    g_last_binding_gen.fetch_add(1, std::memory_order_release);  // ssasr-nx (batch 5 H9): the map changed
     return;
+  }
   const uint64_t entry = (uint64_t(shader_va) << 32) | id;
   for (u32 i = 0, slot = (shader_va * 2654435761u) >> 18; i < kLastBindingSlots; ++i, slot = (slot + 1) & (kLastBindingSlots - 1)) {
     const uint64_t e = g_last_binding_fast[slot].load(std::memory_order_relaxed);
     if (e == 0 || u32(e >> 32) == shader_va) {
-      if (e != entry)
+      if (e != entry) {
         g_last_binding_fast[slot].store(entry, std::memory_order_release);
+        g_last_binding_gen.fetch_add(1, std::memory_order_release);  // ssasr-nx (batch 5 H9)
+      }
       return;
     }
   }
   g_last_binding_fast_full.store(true, std::memory_order_release);
+  g_last_binding_gen.fetch_add(1, std::memory_order_release);  // ssasr-nx (batch 5 H9)
 }
 
 u32 InternBinding(u32 shader_va, const VertexDeclarationRecord &declaration, const u32 (&strides)[d3d::kMaxStreams]) {

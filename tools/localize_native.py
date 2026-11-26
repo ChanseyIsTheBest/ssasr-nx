@@ -793,6 +793,46 @@ class Hooks:
         return name in self.words
 
 
+# ssasr-nx (2026-11-27, batch 5 H61 / C1; the user: "Work on all 190 ideas"): the Renut hooks that are pure host code
+# (a setter or a getter of the device: no guest code, callback or flush under them) reach only their arguments: a call
+# of one hands over the argument registers (r3 on, in the C++ signature's order; HostToGuestFunction's mapping) and
+# takes back r3 when it returns a value (HostToGuestFunction writes nothing else). Any other app hook keeps the
+# unknown reach (ALL). SSASR_PURE_HOOK_REACH=0 in the environment: every hook unknown, as before.
+PURE_HOOK_FAMILIES = ('SetRenderStateHook', 'SetSamplerStateHook', 'GetRenderStateHook', 'GetSamplerStateHook',
+                      'D3DDevice_SetTexture_hook', 'D3DDevice_SetStreamSource_hook', 'D3DDevice_SetIndices_hook',
+                      'D3DDevice_SetVertexDeclaration_hook', 'D3DDevice_SetVertexShader_hook',
+                      'D3DDevice_SetPixelShader_hook', 'D3DDevice_SetViewport_hook', 'D3DDevice_SetScissorRect_hook')
+_PURE_HOOK_REACH = None
+
+
+def pure_hook_reach():
+    """{'sub_X': (mention, change)} for the hooks of PURE_HOOK_FAMILIES (app/src/renut_engine/gpu/d3d/hooks)."""
+    global _PURE_HOOK_REACH
+    if _PURE_HOOK_REACH is not None:
+        return _PURE_HOOK_REACH
+    _PURE_HOOK_REACH = {}
+    if os.environ.get('SSASR_PURE_HOOK_REACH', '1') != '1':
+        return _PURE_HOOK_REACH
+    texts = [open(f, encoding='utf-8', errors='replace').read()
+             for f in sorted(glob.glob(os.path.join(APP, 'src', 'renut_engine', 'gpu', 'd3d', 'hooks', '*.cpp')))]
+    text = '\n'.join(texts)
+    sigs = {}
+    for fam in PURE_HOOK_FAMILIES:
+        m = re.search(r'\b(void|u32|uint32_t)\s+' + fam + r'\s*\(([^)]*)\)\s*\{', text)
+        if not m:
+            sys.exit('localize_native: pure hook %s not found in the hook sources' % fam)
+        params = [p.strip() for p in m.group(2).split(',') if p.strip()]
+        if any(re.search(r'\b(float|double|f32|f64)\b', p) for p in params) or len(params) > 8:
+            sys.exit('localize_native: pure hook %s takes floats or more than 8 arguments' % fam)
+        args = ['r%d' % (3 + i) for i in range(len(params))]
+        change = ['r3'] if m.group(1) != 'void' else []
+        sigs[fam] = (sorted(set(args) | set(change), key=lambda r: int(r[1:])), change)
+    for m in re.finditer(r'BANJO_RENUT_HOOK\((sub_[0-9A-F]{8}),\s*([A-Za-z_]\w*)(?:<[^>]*>)?\)', text):
+        if m.group(2) in sigs:
+            _PURE_HOOK_REACH[m.group(1)] = sigs[m.group(2)]
+    return _PURE_HOOK_REACH
+
+
 class Reach:
     """For a call: the registers the callee and everything under it mention, and those they can change (strongly
     connected components over the call graph, on demand; sa2-nx's). ALL = unknown."""
@@ -805,6 +845,9 @@ class Reach:
     def own(self, name):
         imp = name.startswith('__imp__')
         base = name[7:] if imp else name
+        pure = None if imp else pure_hook_reach().get(base)
+        if pure is not None:  # ssasr-nx (2026-11-27, batch 5 H61): a pure host hook reaches its arguments alone
+            return set(pure[0]), set(pure[1]), ()
         f = self.funcs.get(base)
         if f is None or f['unknown'] or (not imp and self.hooks.replaced(base)):
             return ALL, ALL, ()

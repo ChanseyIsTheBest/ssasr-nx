@@ -14,12 +14,18 @@
 
 namespace ssasr::host50 {
 
-constexpr int kItems = 51;  // the ideas are 1-50 (0 unused)
+// The ideas: batch 4's 1-50; batch 5's host ideas H2-H90 as 100 + H, its codegen and game ideas C1-C100 as 200 + C,
+// the ideas found on the way N1-N50 as 300 + N (out/batch5_plan.md). Every number is on by default unless
+// ssasr_renut_host50_off lists it.
+constexpr int kItems = 351;
+constexpr int H(int n) { return 100 + n; }
+constexpr int C(int n) { return 200 + n; }
+constexpr int N(int n) { return 300 + n; }
 struct Switches {
   bool on[kItems] = {};
   bool verify = false;
   bool census = false;
-  int mark_check = 64;  // ssasr_renut_host50_mark_check (latched: a call a draw before, 0.05 ms a frame)
+  int mark_check = 256;  // ssasr_renut_host50_mark_check (latched: a call a draw before, 0.05 ms a frame)
 };
 extern Switches g_switches;
 extern std::atomic<bool> g_ready;
@@ -80,6 +86,10 @@ uint64_t Ticks();
 void MarksMissed(uint32_t chunk_offset, uint64_t marks);
 [[gnu::always_inline]] inline int MarkCheckEvery() { return S().mark_check; }  // ssasr_renut_host50_mark_check
 extern std::atomic<bool> g_marks_failed;
+// N13 (batch 5): the dirty tags pending at a marked delta (m_Pending words 2-4: with H3, the game's own inline writes'
+// and Begin/End/ResetAllState's), each bit's count and the chunks taken that no setter marked while it was pending
+// (what that tag stood for, as seen). TagChunks makes any state tag compare the 17 render state chunks.
+void NoteTags(uint64_t states, uint64_t fetch, uint64_t misc, uint64_t unmarked_taken);
 // The 10 s line, empty with the census off; resets the counts.
 std::string Report(double seconds);
 

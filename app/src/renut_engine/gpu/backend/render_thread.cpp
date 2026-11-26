@@ -209,13 +209,22 @@ std::vector<Item> g_queue;
 // runs its own item at once instead (logged: never expected).
 // Latched by Start before the thread is made and before g_started's release, which every Push reads first (acquire): a
 // plain load per push.
-bool g_lockfree = false;
+// ssasr-nx (2026-11-27, batch 5 N17): the three latched words every push reads on a cache line of their own (the console's
+// 5C profile: 54 samples, 1.1 % of the game thread, on the load of g_notify_idle after the publish; its line held
+// video.cpp's .data too).
+struct alignas(64) PushConfig {
+  bool lockfree = false;
+  bool notify_idle = true;
+  size_t wake_batch = 16;
+};
+PushConfig g_push_config;
+bool &g_lockfree = g_push_config.lockfree;
 bool LockfreeOn() {
   return g_lockfree;
 }
 // The same for the two PushRing reads at every push: QueueNotifyIdleOn and WakeBatch, latched by Start.
-bool g_notify_idle = true;
-size_t g_wake_batch = 16;
+bool &g_notify_idle = g_push_config.notify_idle;
+size_t &g_wake_batch = g_push_config.wake_batch;
 // sa2-nx (2026-10-28, the console's first run of the ring): with 32,768 slots (2 MB) every push's slot was a line from
 // memory (a slot came round again nine frames later, long out of the caches): 30 of PushRing's 86 samples were the load
 // of its sequence. A push now prefetches the slot kRingAhead positions on for writing, a few draws before it needs it,
@@ -228,9 +237,23 @@ struct alignas(64) RingSlot {
   Item item;
 };
 RingSlot *g_ring = nullptr;                      // made by Start, before the thread runs
-alignas(64) std::atomic<uint64_t> g_enqueue{0};  // the next position a push claims (the items queued)
+// ssasr-nx (2026-11-27, batch 5 N4): with the pushers' first position whose draw may need a wake (PushRingWith) on the
+// same line, which only the pushers write (a thread_local was a call at every push on the Switch: __aarch64_read_tp).
+// Any pusher's look holds for every position (it is about the render thread's state), so one word serves them all.
+struct alignas(64) EnqueueLine {
+  std::atomic<uint64_t> pos{0};
+  std::atomic<uint64_t> next_wake_check{0};
+};
+EnqueueLine g_enqueue_line;
+std::atomic<uint64_t> &g_enqueue = g_enqueue_line.pos;  // the next position a push claims (the items queued)
 alignas(64) std::atomic<uint64_t> g_dequeue{0};  // the next position the render thread takes (its own)
-std::atomic<bool> g_waiting{false};              // the render thread is going to sleep, or asleep, in g_work_cv
+// ssasr-nx (2026-11-27, batch 5 N7): g_waiting on a cache line of its own. The render thread writes it at every sleep
+// and wake; the linker had put it on the line of g_started and g_accepting, which every push reads.
+struct alignas(64) WaitingLine {
+  std::atomic<bool> flag{false};
+};
+WaitingLine g_waiting_line;
+std::atomic<bool> &g_waiting = g_waiting_line.flag;  // the render thread is going to sleep, or asleep, in g_work_cv
 std::atomic<bool> g_accepting{false};            // started and not stopping: pushes go to the ring
 // The slot at 'pos' holds a published item.
 inline bool RingReady(uint64_t pos) {
@@ -544,7 +567,11 @@ std::atomic<void (*)()> g_before_push{nullptr};
 // banjo-nx (2026-11-23, banjo_renut_tile_twin_merge): a second one (queued.cpp's held tile twin), called first.
 std::atomic<void (*)()> g_before_push2{nullptr};
 
+// ssasr-nx (2026-11-27, batch 5 N14): the hooks read first and the thread only when one is set (t_render_thread is a
+// call at every push on the Switch, __aarch64_read_tp, for two hooks that are null in a race). The same calls.
 [[gnu::always_inline]] inline void BeforePush() {
+  if (!(g_before_push2.load(std::memory_order_relaxed) || g_before_push.load(std::memory_order_relaxed))) [[likely]]
+    return;
   if (t_render_thread)
     return;
   if (void (*hook)() = g_before_push2.load(std::memory_order_relaxed)) [[unlikely]]
@@ -557,7 +584,17 @@ std::atomic<void (*)()> g_before_push2{nullptr};
 // item was not queued (the ring is full and this is the render thread, which cannot wait for itself). The wake decision
 // is Push's: a non-draw item, or WakeBatch draws not yet taken, wakes a render thread that is going to sleep (RunRing
 // says why no wake is lost).
+// ssasr-nx (2026-11-27, batch 5 H12): the slot filled by 'fill' (PushRing moves an Item in; a plain draw writes its
+// four fields straight into the slot, no std::function moved or destroyed).
+template <typename Fill>
+bool PushRingWith(Fill &&fill, bool draw);
+
 [[gnu::hot]] bool PushRing(Item &&item, bool draw) {
+  return PushRingWith([&item](Item &slot_item) { slot_item = std::move(item); }, draw);
+}
+
+template <typename Fill>
+[[gnu::hot]] bool PushRingWith(Fill &&fill, bool draw) {
   uint64_t pos = g_enqueue.load(std::memory_order_relaxed);
   RingSlot *slot;
   for (;;) {
@@ -595,7 +632,12 @@ std::atomic<void (*)()> g_before_push2{nullptr};
   // The slot kRingAhead positions on, into this core's cache for writing while this one is filled (its line was last
   // the render thread's).
   __builtin_prefetch(&g_ring[(pos + kRingAhead) & (kRingSlots - 1)], 1);
-  slot->item = std::move(item);
+  // ssasr-nx (2026-11-27, batch 5 N5): and its second line (a slot is 128 bytes: a plain draw's last two words, at 64
+  // and 72, are there). The console's batch4d profile: 42 of PushRing's 75 samples on the ldar of g_waiting after the
+  // publish, which waits for the fill's stores, the second line's a miss on the line the render thread wrote last.
+  if (::ssasr::host50::On(::ssasr::host50::N(5)))
+    __builtin_prefetch(reinterpret_cast<const char *>(&g_ring[(pos + kRingAhead) & (kRingSlots - 1)]) + 64, 1);
+  fill(slot->item);
   // Published, then g_waiting read: a sequentially consistent store and load (stlr, ldar: no dmb), RunRing's order.
   slot->seq.store(pos + 1, std::memory_order_seq_cst);
   // blur-nx (2026-11-18, the Renut host batch's #28, blur_renut_wake_batch_all / A/B 238): with a wake batch (the render
@@ -603,9 +645,35 @@ std::atomic<void (*)()> g_before_push2{nullptr};
   // resolves woke it at once, each a kernel call on the pushing thread (the Game Master's), with the render thread idle
   // half the time.
   const bool as_draw = draw || (g_wake_batch > 1 && ::renut::gpu::host_batch::On(::renut::gpu::host_batch::kWakeBatchAll));
-  const bool wake = (g_waiting.load(std::memory_order_seq_cst) &&
-                     (!as_draw || pos + 1 - g_dequeue.load(std::memory_order_relaxed) >= g_wake_batch)) ||
-                    !g_notify_idle;
+  // ssasr-nx (2026-11-27, batch 5 N4): the ordered load of g_waiting (an ldar after the publish's stlr, which waits for
+  // every store before it: 42 of PushRing's 75 samples in the console's batch4d profile) left out at the draws that
+  // cannot wake. A look that read g_waiting false after publishing position P: the render thread cannot sleep before it
+  // has taken P (its last look before sleeping comes after its store of true, so it sees P), so a draw at a position
+  // below P + batch finds at most batch - 1 queued after its sleep and wakes nothing. A look that read it true with
+  // 'done' taken and no wake: no draw below done + batch - 1 has a batch queued (done only grows). Any other draw
+  // looks as before; g_dequeue is read no more often than before (only after g_waiting read true). The same wakes with
+  // one pusher (the race's game thread); with several, a slot below P still being filled by another can let the render
+  // thread sleep before P, and a wake may then come that other push's few positions later (its 2 ms slice still
+  // bounds the wait). The picture is the same either way.
+  bool wake;
+  if (as_draw && g_notify_idle && ::ssasr::host50::On(::ssasr::host50::N(4))) {
+    std::atomic<uint64_t> &next = g_enqueue_line.next_wake_check;
+    const uint64_t next_check = next.load(std::memory_order_relaxed);
+    if (pos < next_check && next_check - pos <= g_wake_batch) {  // (a valid one is never further)
+      wake = false;
+    } else if (!g_waiting.load(std::memory_order_seq_cst)) {
+      wake = false;
+      next.store(pos + g_wake_batch, std::memory_order_relaxed);
+    } else {
+      const uint64_t done = g_dequeue.load(std::memory_order_relaxed);
+      wake = pos + 1 - done >= g_wake_batch;
+      next.store(wake ? pos + 1 : done + g_wake_batch - 1, std::memory_order_relaxed);
+    }
+  } else {
+    wake = (g_waiting.load(std::memory_order_seq_cst) &&
+            (!as_draw || pos + 1 - g_dequeue.load(std::memory_order_relaxed) >= g_wake_batch)) ||
+           !g_notify_idle;
+  }
   if (wake) {
     const bool hb_census = ::renut::gpu::host_batch::CensusOn();  // blur-nx (2026-11-18, the census's #28)
     const uint64_t t0 = hb_census ? ::renut::gpu::host_batch::Ticks() : 0;
@@ -707,6 +775,19 @@ void QueuePrefetched(const void *prefetch0, const void *prefetch1, std::function
   BeforePush();
   if (!g_started.load(std::memory_order_acquire)) [[unlikely]]
     Start();
+  if (h50::On(h50::H(12)) && g_accepting.load(std::memory_order_acquire)) {
+    // ssasr-nx (2026-11-27, batch 5 H12): straight into the slot (its std::function is empty: the render thread
+    // empties it after running a std::function item, and a plain one never fills it).
+    const auto fill = [&](Item &slot_item) {
+      slot_item.locked = true;
+      slot_item.prefetch[0] = prefetch0;
+      slot_item.prefetch[1] = prefetch1;
+      slot_item.plain = fn;
+      slot_item.arg = arg;
+    };
+    if (PushRingWith(fill, true))
+      return;
+  }
   Item item;
   item.locked = true;
   item.prefetch[0] = prefetch0;

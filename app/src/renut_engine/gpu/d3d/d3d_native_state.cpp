@@ -1062,9 +1062,18 @@ void TagResourceFence(Device device, u32 resource, bool read_fence) {
   if (!header)
     return;
   if (const u32 fence = device.W(off::FenceTag)) {
-    header[2] = fence;  // Fence
-    if (read_fence)
-      header[3] = fence;  // ReadFence
+    // ssasr-nx (2026-11-27, batch 5 H19, H20): written only when it holds another value (a store to a resource's
+    // header line at every set otherwise; the same word either way).
+    if (!::ssasr::host50::On(::ssasr::host50::H(19))) {
+      header[2] = fence;  // Fence
+      if (read_fence)
+        header[3] = fence;  // ReadFence
+    } else {
+      if (u32(header[2]) != fence)
+        header[2] = fence;
+      if (read_fence && u32(header[3]) != fence)
+        header[3] = fence;
+    }
   }
   // Otherwise (a device recording a command buffer) N&B's D3D adds the
   // resource to the buffer's list, which fences it when the buffer runs; the
@@ -1079,6 +1088,10 @@ void TagResourceFence(Device device, u32 resource, bool read_fence) {
   if (!device || sampler >= kTextureSamplers)
     return;
   const u32 previous = device.W(off::Textures + sampler * 4);
+  // ssasr-nx (2026-11-27, batch 5 H72): the previous texture's header line asked for now (TagResourceFence reads and
+  // may write its fence words at the end: a miss on a random header line, behind this one's own work).
+  if (previous && previous != texture && ::ssasr::host50::On(::ssasr::host50::H(72)))
+    __builtin_prefetch(GuestPtr<const u8>(previous) + 8);
   if (const auto *header = GuestPtr<const be_u32>(texture)) {
     const u32 t0 = header[7];   // +0x1C, the header's fetch constant
     const u32 t1 = header[8];
