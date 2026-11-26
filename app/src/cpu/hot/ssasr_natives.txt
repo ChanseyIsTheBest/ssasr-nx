@@ -1,0 +1,17 @@
+# ssasr-nx (2026-11-26, the second batch of natives; the user: "can I have 10 more hand natives before testing on
+# console again on the main game thread"): the natives tools/ssasr_native_gen.py makes from their copies (post_codegen.py
+# runs it after the copies; each header app/generated/hot/ssasr_native_<FUNC>.h, key kNative_<FUNC>). A line is
+# "<address> [opaque]  # what": opaque = every splat constant through an empty asm (the functions whose copies the ARM
+# guard found writing a NaN of the other sign). Each function is in localized.txt too (its own hook) and in hand.txt.
+# Evidence: rc7's console race, the main thread (out/console_runs/gpu1/rex_profile_race.log, windows 19-38; ms a frame,
+# then in the heavy windows 19-21).
+# off: 8246B7F0 opaque  # (the ARM guard, emu_guard_batch2d: a NaN of the other sign even with the constants opaque; rc8 runs it as generated code) the derived-matrix cache: 0.33 / 0.54 ms; a copy again (out since the ARM guard), its vector copies as bytes
+# off: 825478E0 opaque  # (taken off with the derived-matrix cache it calls) a transform builder: 0.23 / 0.42 ms; a copy again (out since the ARM guard)
+82468C28         # the engine constants: 1.24 / 2.20 ms; 20 vector copies as bytes, 2 stack reloads forwarded
+824507D8         # an animation sampler: 0.32 ms; 24 stack reloads forwarded (the integers' conversions), 6 vector copies
+8244F008         # an animation sampler: 0.38 / 0.85 ms; 4 stack reloads forwarded, 6 vector copies
+82469D78         # the matrix builder: 0.69 / 1.04 ms (generated code in rc7: a copy now); its vector copies as bytes
+82456A70         # an object's draw preparation: 0.60 / 0.84 ms; its vector copies as bytes
+8263C5A0         # a culling loop: 0.25 ms; its vector copies as bytes
+82508480         # vector state copies: 0.16 ms; 10 vector copies as bytes, 2 stack reloads forwarded
+825405D8         # an object update: 0.18 ms; 4 vector copies, 2 stack reloads forwarded

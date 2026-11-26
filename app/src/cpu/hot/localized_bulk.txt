@@ -13,7 +13,6 @@
 8212EA20 25 console samples, 40 instructions, 0 direct callees
 824EB310 25 console samples, 64 instructions, 0 direct callees
 8212D750 20 console samples, 40 instructions, 0 direct callees
-82468C28 17 console samples, 1108 instructions, 5 direct callees
 823BED10 16 console samples, 40 instructions, 0 direct callees
 82170D64 16 console samples, 307 instructions, 0 direct callees
 82132430 15 console samples, 58 instructions, 1 direct callees
@@ -32,7 +31,6 @@
 # out: 8246B7F0 the ARM guard (Ryujinx, emu_guard_natives_a, 2026-11-26) found its copy writes one byte different (0x7f / 0xff, the top byte of a word: a NaN's sign by the pattern) from the original, 3 passes in a row; the PC guard never did
 821367D0 7 console samples, 138 instructions, 0 direct callees
 8212D900 7 console samples, 106 instructions, 0 direct callees
-824507D8 7 console samples, 1228 instructions, 3 direct callees
 82157A38 7 console samples, 70 instructions, 0 direct callees
 82658D18 6 console samples, 438 instructions, 0 direct callees
 82436C78 6 console samples, 70 instructions, 2 direct callees
@@ -40,7 +38,6 @@
 823747C8 6 console samples, 182 instructions, 1 direct callees
 825CBF98 6 console samples, 292 instructions, 3 direct callees
 8212B8F8 6 console samples, 336 instructions, 0 direct callees
-8263C5A0 6 console samples, 398 instructions, 0 direct callees
 825FC8D0 5 console samples, 100 instructions, 0 direct callees
 825FAD58 5 console samples, 62 instructions, 1 direct callees
 82457A28 5 console samples, 88 instructions, 0 direct callees
@@ -107,7 +104,6 @@
 82572220 2 console samples, 216 instructions, 7 direct callees
 82540438 2 console samples, 104 instructions, 5 direct callees
 82137CA0 2 console samples, 48 instructions, 0 direct callees
-8212EAC0 2 console samples, 40 instructions, 1 direct callees
 82319888 2 console samples, 52 instructions, 3 direct callees
 8244C518 2 console samples, 2436 instructions, 0 direct callees
 824454C0 2 console samples, 50 instructions, 0 direct callees
@@ -119,7 +115,6 @@
 8225CDA0 1 console samples, 736 instructions, 21 direct callees
 82132578 1 console samples, 106 instructions, 3 direct callees
 8253B340 1 console samples, 190 instructions, 3 direct callees
-82508480 1 console samples, 952 instructions, 8 direct callees
 825BA110 1 console samples, 58 instructions, 0 direct callees
 82447D08 1 console samples, 108 instructions, 3 direct callees
 8214CEC0 247 console samples, 36 instructions, 0 direct callees
@@ -167,7 +162,6 @@
 8261A680 8 console samples, 44 instructions, 2 direct callees
 82626418 8 console samples, 64 instructions, 0 direct callees
 82251E18 7 console samples, 44 instructions, 0 direct callees
-825405D8 7 console samples, 462 instructions, 10 direct callees
 8235E108 7 console samples, 140 instructions, 2 direct callees
 82447A78 7 console samples, 164 instructions, 7 direct callees
 826199F8 7 console samples, 74 instructions, 1 direct callees
@@ -184,7 +178,6 @@
 82501C18 5 console samples, 562 instructions, 6 direct callees
 82637D78 5 console samples, 52 instructions, 0 direct callees
 8213EF50 5 console samples, 54 instructions, 0 direct callees
-82456A70 5 console samples, 90 instructions, 5 direct callees
 82134600 5 console samples, 50 instructions, 0 direct callees
 821371D8 5 console samples, 66 instructions, 2 direct callees
 8264CAC0 5 console samples, 42 instructions, 2 direct callees
@@ -313,7 +306,6 @@
 82483D30 1 console samples, 74 instructions, 0 direct callees
 824855A8 1 console samples, 56 instructions, 7 direct callees
 8241DC88 1 console samples, 76 instructions, 0 direct callees
-8244F008 136 console samples, 928 instructions, 1 direct callees
 8236D380 97 console samples, 60 instructions, 3 direct callees
 8243F6B0 62 console samples, 48 instructions, 0 direct callees
 82131360 51 console samples, 84 instructions, 2 direct callees
@@ -425,7 +417,7 @@
 824C1470 5 console samples, 74 instructions, 1 direct callees
 8253D7A0 5 console samples, 54 instructions, 1 direct callees
 8252EB10 5 console samples, 108 instructions, 3 direct callees
-8212AB18 5 console samples, 394 instructions, 1 direct callees
+# out: 8212AB18 the PC guard (verify_batch2_c, 2026-11-26 12:51, the race script; first reached in that run) found its copy leaves f6 different from the original (3 passes in a row; a real value, not a NaN sign)
 825ABA58 5 console samples, 124 instructions, 0 direct callees
 823599A0 5 console samples, 28 instructions, 1 direct callees
 82502EB0 5 console samples, 28 instructions, 1 direct callees
@@ -607,7 +599,7 @@
 82129E38 2 console samples, 38 instructions, 2 direct callees
 82628CC0 2 console samples, 192 instructions, 0 direct callees
 824C18A8 2 console samples, 124 instructions, 1 direct callees
-82134940 2 console samples, 328 instructions, 8 direct callees
+# out: 82134940 the PC guard (verify_batch2_c, 2026-11-26 12:51, the race script; first reached in that run) found its copy leaves f6 different from the original (3 passes in a row; a real value, not a NaN sign)
 82482B90 2 console samples, 582 instructions, 6 direct callees
 8252F7C8 2 console samples, 94 instructions, 3 direct callees
 8249B8A0 2 console samples, 22 instructions, 1 direct callees
@@ -1012,3 +1004,8 @@
 8216C160 1 console samples, 26 instructions, 2 direct callees
 8249B1B0 1 console samples, 26 instructions, 3 direct callees
 82493428 1 console samples, 20 instructions, 1 direct callees
+824605F0 63 console samples (rc7's race, the main thread; added 2026-11-26 from the console profile)
+8246AC00 62 console samples (rc7's race, the main thread; added 2026-11-26 from the console profile)
+824568C8 61 console samples (rc7's race, the main thread; added 2026-11-26 from the console profile)
+825A7E40 31 console samples (rc7's race, the main thread; added 2026-11-26 from the console profile)
+8261AFA0 35 console samples (rc7's race, the main thread; added 2026-11-26 from the console profile)

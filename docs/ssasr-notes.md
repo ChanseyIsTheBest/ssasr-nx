@@ -1003,3 +1003,102 @@ code they are generated files in app/generated/hot, never committed: the scripts
   three natives' own). emu_guard_natives_b (out/emu_guard_natives_b.toml: the bulk copies off, the three natives'
   hooks guarded on every call, 240 s): **the reverb native 18,746 calls compared, 0 differences**, its own loop in
   every block; memcpy 5 compared, 0 differences.
+
+## Ten more natives on the main thread (2026-11-26, 11:15 on; the user: "can I have 10 more hand natives before testing
+## on console again on the main game thread please", "do not do the guard verify until the 10 are done"; PGO + LTO only
+## at the end)
+
+The main thread sets the frame rate in every window of rc7's race (about 100 % of a core: 21-44 ms a frame); its slow
+windows (22.9-29.9 fps: the start, the crowds) are the per-draw path's: the scene walk (sub_82460468), each object's
+draw preparation (sub_82456A70, sub_824568C8, sub_825A7E40), the submit (sub_8261AFA0), the material set-up
+(sub_8246AC00) with the shader cache's lookup (sub_82462AB0), the matrix builder (sub_82469D78) and the engine
+constants (sub_82468C28). The candidates' samples (tools/switch_hot_pcs.py on rc7's ELF, out/console_runs/gpu1/
+natives2): no FPCR switches left (one mode); the rest loads with byte swaps, card checks, stores, dependent chains, and
+for the functions still generated in rc7, their registers through the context.
+
+**The ten** (hand.txt; each its own key, on by default):
+1. sub_8212EAC0, the engine's tree lookup (std::map find; under the shader cache, sub_82462AB0: 0.29 / 0.62 ms a frame
+   on average / in the heavy windows): per node the original makes two or three 7-word compares (less(node, key),
+   less(key, node), then less(node, key) again for the child); the native loads the key once and makes one three-way
+   compare a node: the same nodes, the same result, the walk only loads. Hand-written (ssasr_hand_tree_find).
+2. sub_82456D90, an array of 3x4 transforms inverted (0.30 / 0.38; out of the copies since the ARM guard): its samples
+   sit on one transform's dependent chain (cross products, determinant, reciprocal estimate, Newton step) and the
+   per-store card checks; the native runs two transforms side by side (their chains overlap; only when the output is
+   the input or does not overlap it) with the original's operations, constants kept opaque, and marks the output's
+   cards once. Hand-written (ssasr_hand_inverse_array).
+3.-10. Made from their copies by tools/ssasr_native_gen.py (app/src/cpu/hot/ssasr_natives.txt; generated headers
+   app/generated/hot/ssasr_native_*.h; the rewrites exact by construction): a 16-byte vector loaded and stored back
+   unchanged copied as its bytes (the original swaps it twice); a stack word stored and loaded back with nothing in
+   between taken from the register (the integers' conversions: std then lfd); and, for the two copies the ARM guard
+   took out (a NaN of the other sign), every splat constant through an empty asm (the copies' text differs from the
+   originals' only in tools/vec_const_fold.py's known constants: with a constant the compiler can see, GCC may fold, a
+   multiply by -1.0 into a negation for one, which flips a NaN's sign; the originals hold them in the context, where it
+   cannot). sub_8246B7F0 the derived-matrix cache (0.33 / 0.54; 4 copies, 7 constants opaque; a copy again),
+   sub_825478E0 a transform builder (0.23 / 0.42; 10 constants opaque; a copy again), sub_82468C28 the engine constants
+   (1.24 / 2.20; 20 vector copies, 2 forwards), sub_824507D8 an animation sampler (0.32; 6 copies, 24 forwards),
+   sub_8244F008 an animation sampler (0.38 / 0.85; 6, 4), sub_82469D78 the matrix builder (0.69 / 1.04; generated code
+   in rc7, a copy now; 20 copies, 6 forwards), sub_82456A70 an object's draw preparation (0.60 / 0.84; 4 copies, and
+   native 3 inside it), sub_8263C5A0 a culling loop (0.25; 3 copies).
+
+Also: the five per-draw functions rc7 still ran as generated code (sub_824605F0, sub_8246AC00, sub_824568C8,
+sub_825A7E40, sub_8261AFA0: the first batch's 699 came from the emulator profiles, not the console race) are bulk copies
+now (1,006 bulk copies). tools/switch_hot_bulk.py --merge with the console profile added none of them and pruned 256
+small copies (its idea-30 rule): the list was put back from the commit and the five added by hand.
+
+**First PC guard of the ten (verify_batch2_a, 11:55-12:09, the race script, the dense guard, the reverb's hook off):**
+seven of the ten 0 differences (the tree lookup 44,632 calls compared, the inverse array 2,599, the derived-matrix cache
+151,496, the samplers 2,451 and 7,867, the matrix builder 140,849, the culling loop 131,358; memcpy's 201,250 again).
+Three differed at once, all from one fault in the generator: it dropped every line of the copy that named
+::banjo::hand:: (meant for the function's own native call, which the body never has), and a call of a callee that has
+a native IS such a line (if (!...::n_X::Native(...)) { f_X(...); }). So the engine constants' native skipped its
+memcpy calls (a stack word 0x00 against 0x70), the object preparation and the transform builder their call of the
+derived-matrix cache (a branch the other way; r4 0 against 0x50). Fixed in all three generators (only a call of the
+function's own native goes); the reverb's and the trail's headers were unchanged (their callees have no natives).
+
+**The ten checked on the PC (verify_batch2_c, 12:45-12:53, the race script, the dense guard, the reverb's hook off),
+0 differences each:** the tree lookup 92,167 calls compared, the inverse array 3,192, the derived-matrix cache 143,090,
+the transform builder 39,867, the engine constants 229,161, the samplers 3,674 and 7,215, the matrix builder 220,378,
+the object preparation 29,672 (98,314 more stop at its real call, as the original's do), the culling loop 188,277;
+memcpy's 316,353. Overall 931 hooks reached, 159.0 M calls compared. Two first-batch copies this run reached for the first
+time (a voice line's load in the race) left f6 different from their originals, 3 passes in a row: sub_8212AB18 and
+sub_82134940, "# out:" lines now (1,004 bulk copies). (The fixed generator needed hand.txt's calls= again: the engine
+constants' line now names memcpy, which the first version's dropped lines had hidden.)
+
+**On ARM (emu_guard_batch2, 13:24-13:31, the Switch guard build in Ryujinx, out/emu_guard.toml):** nine of the ten 0
+differences (the tree lookup 4,605 calls compared, the derived-matrix cache 4,976 and the transform builder 4,510 (the
+two the ARM guard had taken out: their constants kept opaque, now the original's bits), the engine constants 10,825,
+the samplers 674 and 2,795, the matrix builder 10,711, the object preparation 413, the culling loop 4,022; memcpy
+4,797). The inverse array differed once, as its copy had: 0xff against 0x7f, the top byte of an output row of a
+degenerate transform (determinant 0: the reciprocal estimate inf, the Newton step inf * 0 = NaN). The cause: the
+Switch's vnmsubfp (rex_vnmsubfp_fused_: the fused multiply-add, then a negation) negates that NaN too; the original's
+compiled code (and the 360) gives it positive. The native now has its own vnmsubfp on ARM that leaves a NaN lane as the
+fused operation gives it (every other lane the macro's); the opaque constants alone had not done it.
+
+**NaN signs on ARM: what the guard showed, what changed (13:45-14:25).** The inverse array's own vnmsubfp did not fix
+it either: the degenerate transforms' NaNs pass through multiplies whose operands the compiler may take in either order
+(commutative), and the NaN a multiply propagates is its first operand's, so two compiles of the same statements can give
+a NaN either sign. No source-level form makes that the original's. So:
+- the inverse array native computes every output into a buffer first; with no NaN anywhere it stores them (every bit
+  then the IEEE result, the original's), with a NaN anywhere it stores nothing and calls the generated original for the
+  whole array (what rc8 runs for this function). The guard counts that call as a difference of control flow ("the
+  copy reached a call outside itself and the original statements did not"): with banjo_hot_guard_keep=82456D90 the
+  hook stays on and the rest are compared (verify_batch2_e: 3,559 calls compared, the logged differences all that
+  call, about 162 arrays of degenerate transforms);
+- the derived-matrix cache's native (constants opaque) passed one ARM run (4,875 calls) and gave the other sign in the
+  next (emu_guard_batch2d, 0x834ab840: 0xff against 0x7f): it writes as it computes, so it cannot take the inverse's way;
+  it and the transform builder over it are off again (generated code, as in rc8; "# off:" in ssasr_natives.txt);
+- in their place: sub_82508480 (0.16 ms on the main thread; 87 vector loads and 52 stores: 10 vector copies as bytes,
+  2 stack reloads forwarded) and sub_825405D8 (0.18 ms, an object update with virtual calls: 4 copies, 2 forwards),
+  from their copies by the generator, no math changed.
+(Also: a key appended to the end of a toml lands in its last table: out/emu_guard_keep.toml's banjo_hot_guard_keep was
+under [input_p2] at first and was not read.)
+
+**The final ten checked (14:35-14:58):** the PC (verify_batch2_f: the race script, the dense guard, the reverb's hook
+off, banjo_hot_guard_keep=82456D90) and ARM (emu_guard_batch2e: the Switch guard build in Ryujinx, out/emu_guard_keep.
+toml), calls compared with the original, PC / ARM, 0 differences unless said: the tree lookup 48,190 / 4,619, the
+inverse array 2,698 / 2,204 (the only logged differences anywhere: its calls of the generated original for arrays with
+a NaN), the engine constants 108,436 / 11,415, the samplers 1,947 / 2,058 and 7,418 / 2,629, the matrix builder
+104,156 / 11,317, the object preparation 11,879 / 1,071, the culling loop 60,400 / 4,203, sub_825405D8 48,047 / 1,718,
+sub_82508480 (it always reaches a real call: its stores up to it compared, the same in every case); memcpy 4,738 on ARM.
+Natives on: 13 (the reverb, memcpy, the trail; the ten above). Written and off: the derived-matrix cache and the
+transform builder (NaN signs on ARM).

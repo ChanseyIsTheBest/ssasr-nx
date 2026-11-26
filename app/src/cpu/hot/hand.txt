@@ -19,3 +19,16 @@
 # ssasr-nx (2026-11-26): the trail vertex writer (1.14 ms a frame on the main thread in rc7's race; its samples on the
 # loop's stvewx stores and reloads), app/generated/hot/ssasr_trail.h from tools/ssasr_trail_native.py.
 8262A918 exact=r1 calls=8212D520,82156AC0,__restvmx_121,__savevmx_121
+# ssasr-nx (2026-11-26, the second batch: "10 more hand natives ... on the main game thread"; rc7's console race,
+# the main thread). The two hand-written ones (banjo_hand_natives.h):
+8212EAC0 exact=r1,r3
+82456D90 exact=r1
+# and the eight tools/ssasr_native_gen.py makes from their copies (app/src/cpu/hot/ssasr_natives.txt has the evidence):
+82468C28 exact=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,r1,r3,r4,r5,r6,r7,r8,r9,r10,v0,v8,v9,v10,v11,v12,v13 calls=8213EEC8,8216F670,8245E318,82468690,826372E8
+824507D8 exact=f0,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,r1,r3,r4,r5,r6,r7,r8,r9,r10,r11,r12,v0,v8,v9,v10,v11,v12,v13,v32,v33,v34,v35,v36,v37,v38,v39,v40,v41,v42,v43,v44,v45,v46,v47,v48,v49,v50,v51,v52,v53,v54,v55,v56,v57,v58,v59,v60,v61,v62,v63,v123,v124,v125,v126,v127 calls=__restvmx_123,__savevmx_123,8212D750
+8244F008 exact=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,r1,r3,r4,r5,r6,r7,r8,r9,r10 calls=8212D750
+82469D78 exact=f0,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,r1,r3,r4,r5,r6,r7,r8,r9,r10,r11,r12,v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v13,v32,v33,v34,v35,v36,v37,v38,v39,v40,v41,v42,v43,v44,v45,v46,v47,v48,v49,v50,v51,v52,v53,v54,v55,v56,v57,v58,v59,v60,v61,v62,v63 calls=__restvmx_124,__savevmx_124,8216F670
+82456A70 exact=r1,r3,r10 calls=824565D8,8246B7F0,82637F18,826380C8
+8263C5A0 exact=r4,r5,r6,r8,r9,r10,v0,v8,v9,v10,v11,v12,v13
+82508480 exact=f0,f7,f8,f9,f10,f11,f12,f13,r1,r8,r9,r10,r11,r12,v0,v8,v9,v10,v11,v12,v13,v32,v33,v34,v35,v36,v37,v38,v39,v40,v41,v42,v43,v44,v45,v46,v47,v48,v49,v50,v51,v52,v53,v54,v55,v56,v121,v122,v123,v124,v125,v126,v127 calls=__restvmx_121,__savevmx_121,82506B48,82575598,82580EF8,825CCEA0,825D1028
+825405D8 exact=r1,r3 calls=8212D428

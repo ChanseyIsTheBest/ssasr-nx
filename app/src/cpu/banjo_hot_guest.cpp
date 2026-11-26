@@ -291,6 +291,44 @@ REXCVAR_DEFINE_BOOL(ssasr_hand_trail, true, "SSASR/Enhancements",
                     "as such instead of single-lane vector stores, the source vector loaded once, the cards marked "
                     "once a pass; a pass whose vertices could alias its sources runs the copy's loop")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// ssasr-nx (2026-11-26, the second batch; the user: "10 more hand natives ... on the main game thread"). Each its own key.
+REXCVAR_DEFINE_BOOL(ssasr_hand_tree_find, true, "SSASR/Enhancements",
+                    "Hand-written native of the engine's tree lookup (sub_8212EAC0, under the shader cache): the key's "
+                    "words loaded once, one three-way compare a node instead of two or three seven-word compares")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_inverse_array, true, "SSASR/Enhancements",
+                    "Hand-written native of the transform array inverse (sub_82456D90): two transforms side by side "
+                    "(their dependency chains overlap), the output's cards marked once; the original's operations")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_82508480, true, "SSASR/Enhancements",
+                    "Native of sub_82508480 (main thread, 87 vector loads and 52 stores) from its copy (tools/"
+                    "ssasr_native_gen.py): its vector copies as their bytes, stack reloads forwarded")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_825405D8, true, "SSASR/Enhancements",
+                    "Native of sub_825405D8 (main thread, an object update with virtual calls) from its copy: its "
+                    "vector copies as their bytes, stack reloads forwarded")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_engine_constants, true, "SSASR/Enhancements",
+                    "Native of the per-draw engine constants (sub_82468C28) from its copy: vector copies as their "
+                    "bytes, stack reloads forwarded")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_anim_sampler_a, true, "SSASR/Enhancements",
+                    "Native of an animation sampler (sub_824507D8) from its copy: the integers' conversions without "
+                    "the stack reload, vector copies as their bytes")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_anim_sampler_b, true, "SSASR/Enhancements",
+                    "Native of an animation sampler (sub_8244F008) from its copy: stack reloads forwarded, vector "
+                    "copies as their bytes")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_matrix_builder, true, "SSASR/Enhancements",
+                    "Native of the matrix builder (sub_82469D78) from its copy: vector copies as their bytes")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_object_prep, true, "SSASR/Enhancements",
+                    "Native of an object's draw preparation (sub_82456A70) from its copy: vector copies as their bytes")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_hand_culling_loop, true, "SSASR/Enhancements",
+                    "Native of a culling loop (sub_8263C5A0) from its copy: vector copies as their bytes")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(ssasr_hand_trail_verify, false, "SSASR/Enhancements",
                     "Check every pass of ssasr_hand_trail against the copy's loop from the same state (registers and "
                     "vertex bytes; slow). Off: the first 2000 passes of the run, then one in 256. No guard can compare "
@@ -312,14 +350,14 @@ constexpr const char* kNames[kNatives] = {"memcpy", "memset", "constant writers"
                                           "XAudio voice filter", "XAudio channel mix", "matrix copy",
                                           "matrix multiplies", "translation matrix", "identity matrix",
                                           "matrix comparison", "word copy", "string hash",
-                                          "4-float parameter set", "matrix product", "four-vector set", "sphere-in-box test", "vector rotation", "point transform", "body integration", "sine", "transform chain", "box test", "translate and multiply", "reverb", "game's memcpy", "trail vertices"};
+                                          "4-float parameter set", "matrix product", "four-vector set", "sphere-in-box test", "vector rotation", "point transform", "body integration", "sine", "transform chain", "box test", "translate and multiply", "reverb", "game's memcpy", "trail vertices", "tree lookup", "transform array inverse", "sub_82508480 (vector state copies)", "sub_825405D8 (object update)", "engine constants", "animation sampler A", "animation sampler B", "matrix builder", "object draw preparation", "culling loop"};
 constexpr const char* kKeys[kNatives] = {"banjo_hand_memcpy", "banjo_hand_memset", "banjo_hand_constants",
                                          "banjo_hand_state_flush", "banjo_hand_audio_filter",
                                          "banjo_hand_xaudio_mix", "katamari_hand_matrix_copy",
                                          "katamari_hand_matrix_multiply", "katamari_hand_matrix_translation",
                                          "katamari_hand_matrix_identity", "katamari_hand_matrix_compare",
                                          "katamari_hand_copy_words", "katamari_hand_string_hash",
-                                         "katamari_hand_vec4_update", "katamari_hand_matrix_product", "katamari_hand_vector_set", "katamari_hand_sphere_box", "katamari_hand_rotate_vectors", "katamari_hand_transform_points", "katamari_hand_integrate", "katamari_hand_sine", "katamari_hand_transform_chain", "katamari_hand_box_test", "katamari_hand_translate_multiply", "ssasr_hand_reverb", "ssasr_hand_memcpy", "ssasr_hand_trail"};
+                                         "katamari_hand_vec4_update", "katamari_hand_matrix_product", "katamari_hand_vector_set", "katamari_hand_sphere_box", "katamari_hand_rotate_vectors", "katamari_hand_transform_points", "katamari_hand_integrate", "katamari_hand_sine", "katamari_hand_transform_chain", "katamari_hand_box_test", "katamari_hand_translate_multiply", "ssasr_hand_reverb", "ssasr_hand_memcpy", "ssasr_hand_trail", "ssasr_hand_tree_find", "ssasr_hand_inverse_array", "ssasr_hand_82508480", "ssasr_hand_825405D8", "ssasr_hand_engine_constants", "ssasr_hand_anim_sampler_a", "ssasr_hand_anim_sampler_b", "ssasr_hand_matrix_builder", "ssasr_hand_object_prep", "ssasr_hand_culling_loop"};
 bool Own(uint32_t which) {
   return which == kMemcpy           ? bool(REXCVAR_GET(banjo_hand_memcpy))
          : which == kMemset         ? bool(REXCVAR_GET(banjo_hand_memset))
@@ -347,6 +385,16 @@ bool Own(uint32_t which) {
          : which == kReverb         ? bool(REXCVAR_GET(ssasr_hand_reverb))
          : which == kGameMemcpy     ? bool(REXCVAR_GET(ssasr_hand_memcpy))
          : which == kTrail          ? bool(REXCVAR_GET(ssasr_hand_trail))
+         : which == kTreeFind       ? bool(REXCVAR_GET(ssasr_hand_tree_find))
+         : which == kInverseArray   ? bool(REXCVAR_GET(ssasr_hand_inverse_array))
+         : which == kNative_82508480 ? bool(REXCVAR_GET(ssasr_hand_82508480))
+         : which == kNative_825405D8 ? bool(REXCVAR_GET(ssasr_hand_825405D8))
+         : which == kNative_82468C28 ? bool(REXCVAR_GET(ssasr_hand_engine_constants))
+         : which == kNative_824507D8 ? bool(REXCVAR_GET(ssasr_hand_anim_sampler_a))
+         : which == kNative_8244F008 ? bool(REXCVAR_GET(ssasr_hand_anim_sampler_b))
+         : which == kNative_82469D78 ? bool(REXCVAR_GET(ssasr_hand_matrix_builder))
+         : which == kNative_82456A70 ? bool(REXCVAR_GET(ssasr_hand_object_prep))
+         : which == kNative_8263C5A0 ? bool(REXCVAR_GET(ssasr_hand_culling_loop))
                                     : bool(REXCVAR_GET(katamari_hand_vec4_update));
 }
 // banjo_hot_count: calls by size, bucket 0 = size 0, bucket k = sizes [2^(k-1), 2^k).

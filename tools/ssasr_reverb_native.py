@@ -66,7 +66,8 @@ def body_lines(text):
                       r'\(PPCContext& __restrict ctx, uint8_t\* base, \[\[maybe_unused\]\] S& s\) \{$')
     i = next(k for k, l in enumerate(lines) if head.match(l))
     j = next(k for k in range(i + 1, len(lines)) if lines[k] == '}')
-    return [l for l in lines[i + 1:j] if '::banjo::hand::' not in l]
+    # only a call of its own native (none in the body); a callee's native line is the callee's call
+    return [l for l in lines[i + 1:j] if '::banjo::hand::n_8237BE40::' not in l]
 
 
 def add(v, k):
