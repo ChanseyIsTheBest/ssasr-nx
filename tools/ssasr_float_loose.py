@@ -38,16 +38,21 @@ BLOCK = MARKER + '''
 #define REX_FDIVS_L(a, b) double(float(a) / float(b))
 #define REX_FSQRTS_L(a) double(__builtin_sqrtf(float(a)))
 #elif defined(REX_NX_CENSUS_ON)
-static inline double rex_single_loose_count_(double a, double b, double r) {
+// batch 4 (2026-11-26): the differential census: the exact result returned, the relaxed one computed beside it and
+// compared (rex/ppc/diet_ops.h RexLooseDiffCensus: slots 44-47).
+static inline double rex_single_loose_count_(double a, double b, double r, double loose) {
   REX_NX_CENSUS(42);
-  if ((a == a && double(float(a)) != a) || (b == b && double(float(b)) != b)) REX_NX_CENSUS(41);
+  if ((a == a && double(float(a)) != a) || (b == b && double(float(b)) != b)) {
+    REX_NX_CENSUS(41);
+    RexLooseDiffCensus(r, loose);
+  }
   return r;
 }
-#define REX_FADDS_L(a, b) rex_single_loose_count_((a), (b), double(float((a) + (b))))
-#define REX_FSUBS_L(a, b) rex_single_loose_count_((a), (b), double(float((a) - (b))))
-#define REX_FMULS_L(a, b) rex_single_loose_count_((a), (b), double(float((a) * (b))))
-#define REX_FDIVS_L(a, b) rex_single_loose_count_((a), (b), double(float((a) / (b))))
-#define REX_FSQRTS_L(a) rex_single_loose_count_((a), 0.0, double(float(sqrt(a))))
+#define REX_FADDS_L(a, b) rex_single_loose_count_((a), (b), double(float((a) + (b))), double(float(a) + float(b)))
+#define REX_FSUBS_L(a, b) rex_single_loose_count_((a), (b), double(float((a) - (b))), double(float(a) - float(b)))
+#define REX_FMULS_L(a, b) rex_single_loose_count_((a), (b), double(float((a) * (b))), double(float(a) * float(b)))
+#define REX_FDIVS_L(a, b) rex_single_loose_count_((a), (b), double(float((a) / (b))), double(float(a) / float(b)))
+#define REX_FSQRTS_L(a) rex_single_loose_count_((a), 0.0, double(float(sqrt(a))), double(__builtin_sqrtf(float(a))))
 #else
 #define REX_FADDS_L(a, b) double(float((a) + (b)))
 #define REX_FSUBS_L(a, b) double(float((a) - (b)))
@@ -58,6 +63,36 @@ static inline double rex_single_loose_count_(double a, double b, double r) {
 #endif
 ''' + END
 ANCHOR = '#define REX_LOAD_U8(x)'
+
+
+DOUBLE_OP = re.compile(r'^(\t+)(\S+)\.f64 = (\S+)\.f64 ([-+*/]) (\S+)\.f64;$')
+
+
+def demote_pass(lines):
+    """Batch 4 (row 15): a double operation whose result is next rounded to single in place,
+        X.f64 = A.f64 * B.f64;  ...  X.f64 = double(float(X.f64));
+    with nothing reading X in between, is the single operation double(float(A * B)): written as REX_F*S_L (the same
+    expression by default, exact; float arithmetic with SSASR_RELAXED_FLOATS) and the rounding line dropped (a single
+    rounded again is itself). 98 such sites in the generated code and the copies on 2026-11-26."""
+    n = 0
+    for i, l in enumerate(lines):
+        m = DOUBLE_OP.match(l)
+        if not m:
+            continue
+        ind, x, a, op, b = m.groups()
+        xs = re.escape(x) + r'\.f64'
+        for j in range(i + 1, min(len(lines), i + 12)):
+            s = lines[j]
+            if s.strip().startswith('//') or not re.search(r'(?<![\w.])' + xs, s):
+                if s.strip().endswith(':') or 'goto' in s or 'return' in s:
+                    break
+                continue
+            if s.strip() == '%s.f64 = double(float(%s.f64));' % (x, x):
+                lines[i] = '%s%s.f64 = %s(%s.f64, %s.f64);  /*demoted*/' % (ind, x, MACRO[op], a, b)
+                lines[j] = s[:len(s) - len(s.lstrip())] + '/* rounded above */'
+                n += 1
+            break
+    return n
 
 
 def rewrite_line(line):
@@ -96,10 +131,11 @@ def main():
     if not pchs:
         sys.exit('no *_pch.h in ' + a.gen)
     changed_pch = sum(patch_pch(p, a.check) for p in pchs)
-    sites = files = 0
+    sites = files = demoted = 0
     for path in sorted(glob.glob(os.path.join(a.gen, '*_recomp.*.cpp'))):
         lines = open(path, encoding='utf-8').read().split('\n')
-        n = 0
+        n = demote_pass(lines)
+        demoted += n
         for i, l in enumerate(lines):
             if 'double(float(' not in l:
                 continue
@@ -112,8 +148,9 @@ def main():
             sites += n
             if not a.check:
                 open(path, 'w', encoding='utf-8', newline='\n').write('\n'.join(lines))
-    print('ssasr_float_loose: %d single operations in %d files as REX_F*S_L%s; pch %s' %
-          (sites, files, ' (check only)' if a.check else '', 'updated' if changed_pch else 'unchanged'))
+    print('ssasr_float_loose: %d single operations in %d files as REX_F*S_L (%d of them double operations rounded '
+          'next, row 15)%s; pch %s' % (sites, files, demoted, ' (check only)' if a.check else '',
+                                      'updated' if changed_pch else 'unchanged'))
 
 
 if __name__ == '__main__':

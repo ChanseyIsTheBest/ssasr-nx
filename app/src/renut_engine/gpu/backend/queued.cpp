@@ -3,6 +3,7 @@
  */
 #include "renut_engine/gpu/backend/queued.h"
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
+#include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,8 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <thread>
+#include <chrono>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -335,7 +338,58 @@ struct DeferredDraw {
   u32 bytes = 0;
 };
 std::mutex g_deferred_mutex;
-std::unordered_map<u32, DeferredDraw> g_deferred;
+// ssasr-nx (2026-11-26, batch 4 #31, ssasr_renut_host50): the waiting draws by device as a short vector (a device or two
+// wait at once), not an unordered_map, which made and freed a node at every Begin*Vertices draw (the hash table's
+// functions and the allocator on the game thread's profile). The map's interface as QueueDeferredDraw and
+// FlushDeferredVertices use it (find / end / erase / count / [] / size); the same entries either way.
+class DeferredMap {
+public:
+  struct Entry {
+    u32 first = 0;
+    DeferredDraw second;
+  };
+  DeferredMap() { entries_.reserve(16); }
+  Entry *find(u32 key) {
+    if (!::ssasr::host50::On(31))
+      return MapFind(key);
+    for (Entry &e : entries_)
+      if (e.first == key)
+        return &e;
+    return nullptr;
+  }
+  Entry *end() { return nullptr; }
+  void erase(Entry *e) {
+    if (!::ssasr::host50::On(31)) {
+      map_.erase(e->first);
+      return;
+    }
+    *e = entries_.back();
+    entries_.pop_back();
+  }
+  size_t count(u32 key) { return find(key) ? 1 : 0; }
+  DeferredDraw &operator[](u32 key) {
+    if (!::ssasr::host50::On(31))
+      return map_[key];
+    if (Entry *e = find(key))
+      return e->second;
+    entries_.push_back({key, {}});
+    return entries_.back().second;
+  }
+  size_t size() const { return ::ssasr::host50::On(31) ? entries_.size() : map_.size(); }
+
+private:
+  Entry *MapFind(u32 key) {
+    const auto it = map_.find(key);
+    if (it == map_.end())
+      return nullptr;
+    map_entry_ = {it->first, it->second};
+    return &map_entry_;
+  }
+  std::vector<Entry> entries_;
+  std::unordered_map<u32, DeferredDraw> map_;  // item 31 off: as before
+  Entry map_entry_;
+};
+DeferredMap g_deferred;
 // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_callbacks_fast): g_deferred.size(), kept under g_deferred_mutex and read without it
 // (FlushDeferredVertices: every hook calls it first). A Begin*Vertices draw is flushed by the next hook of its device,
 // on the thread that made it, which sees the count in program order.
@@ -499,9 +553,48 @@ bool DeltaChunkDiffers(const u8 *a, const u8 *b) {
   return diff != 0;
 }
 
+// ssasr-nx (2026-11-26, batch 4 #13, ssasr_renut_host50): the chain's lock as one atomic word. std::mutex was
+// pthread_mutex_lock -> newlib -> libnx mutexLock and back again at every draw (the lock functions had 0.17 ms a frame
+// of the game thread on the console, rc10b). Uncontended: an exchange (acquire) and a store (release). Contended (a
+// second thread drawing, a command buffer thread forgetting the chain): spins, then sleeps 50 us at a time, so a
+// holder of lower priority on the same core gets to run (a yield would not let it). Item 13 off: the std::mutex.
+class ChainMutex {
+public:
+  void lock() {
+    if (!::ssasr::host50::On(13)) [[unlikely]] {
+      fallback_.lock();
+      return;
+    }
+    if (!flag_.exchange(true, std::memory_order_acquire)) [[likely]]
+      return;
+    LockSlow();
+  }
+  void unlock() {
+    if (!::ssasr::host50::On(13)) [[unlikely]] {
+      fallback_.unlock();
+      return;
+    }
+    flag_.store(false, std::memory_order_release);
+  }
+
+private:
+  [[gnu::noinline, gnu::cold]] void LockSlow() {
+    for (u32 n = 0;; ++n) {
+      while (flag_.load(std::memory_order_relaxed)) {
+        if (++n > 64)
+          std::this_thread::sleep_for(std::chrono::microseconds(50));
+      }
+      if (!flag_.exchange(true, std::memory_order_acquire))
+        return;
+    }
+  }
+  std::atomic<bool> flag_{false};
+  std::mutex fallback_;
+};
+
 // The game threads' side of the chain.
 struct DeltaChain {
-  std::mutex mutex;                     // the chain's draws are made and queued in one order
+  ChainMutex mutex;                     // the chain's draws are made and queued in one order
   // The device it follows; none: the next draw rebases. banjo-nx (2026-10-26): atomic so ForgetSnapshotDeltas can
   // tell without the lock that a recorded op's device is not the chain's; written under the lock only.
   std::atomic<const d3d::Device *> device{nullptr};
@@ -544,7 +637,19 @@ void CensusNote(std::atomic<uint64_t> (&set)[4], std::atomic<uint32_t> &more, ui
   }
   more.fetch_add(1, std::memory_order_relaxed);
 }
+// ssasr-nx (2026-11-26, batch 4 #22): the last drawer a plain global (a thread_local is a call on the Switch:
+// __aarch64_read_tp, at every draw). A census: two threads drawing in turn only note more often.
+u32 g_note_last_device = 0;
 void NoteDrawer(u32 device_va) {
+  if (::ssasr::host50::On(22)) {
+    if (g_note_last_device == device_va)
+      return;
+    g_note_last_device = device_va;
+    static thread_local char tag;  // (its address: one per thread; read only when the device changes)
+    CensusNote(g_census_threads, g_census_more_threads, uint64_t(reinterpret_cast<uintptr_t>(&tag)));
+    CensusNote(g_census_devices, g_census_more_devices, device_va);
+    return;
+  }
   thread_local u32 last_device = 0;
   if (last_device == device_va)
     return;
@@ -619,13 +724,19 @@ bool DeltasVerifyOn() {
 // The original draw calls consume the device's dirty masks as they write
 // their packets; a snapshot taken after this has them clear, as the command
 // buffer ops' do.
-void ClearPending(d3d::Device *device) {
+void ClearPending(d3d::Device *device, u32 device_va) {
   // banjo-nx (from sa2-nx) (banjo_renut_snapshot_deltas): the dirty constant groups a whole capture consumes go with the chain's next
   // delta (its callers hold g_delta.mutex when the deltas are on).
   if (device == g_delta.device.load(std::memory_order_relaxed)) {
     g_delta.vs |= uint64_t(device->m_Pending[0]);
     g_delta.ps |= uint64_t(device->m_Pending[1]);
   }
+  // ssasr-nx (2026-11-26, batch 4 #2, the PC verify race's 4 misses of chunk +0x4C0): the dirty tags it clears stay
+  // marked in the device's slot, so the chain's next delta (MarkedDelta) still compares what they stood for: the
+  // Begin*Vertices draws' whole captures (a fifth of the race's draws on the PC) came between two of the chain's.
+  if (::ssasr::host50::On(2) && device_va)
+    native::g_touch[native::TouchSlotOf(device_va)].chunks |=
+        native::TagChunks(uint64_t(device->m_Pending[2]), uint64_t(device->m_Pending[3]), uint64_t(device->m_Pending[4]));
   for (auto &mask : device->m_Pending)
     mask = 0;
 }
@@ -679,9 +790,11 @@ const u8 *DeviceForDraw(const DrawCapture &capture) {
     }
     for (const auto [dirty, base] : {std::pair{h.vs, kDeltaVertexF}, std::pair{h.ps, kDeltaPixelF}}) {
       ForEachGroupRun(dirty, [&](u32 first, u32 count) {
-        const u32 bytes = count * kDeltaUnitBytes;
-        std::memcpy(g_delta_device + base + first * kDeltaUnitBytes, from, bytes);
-        from += bytes;
+        // ssasr-nx (2026-11-26, batch 4 #6): a group at a time at a fixed size (inline), not a C library memcpy a run.
+        for (u32 g = first; g < first + count; ++g) {
+          std::memcpy(g_delta_device + base + g * kDeltaUnitBytes, from, kDeltaUnitBytes);
+          from += kDeltaUnitBytes;
+        }
       });
     }
   }
@@ -737,37 +850,42 @@ void NarrowCheckLocked(const DrawCapture &capture, const u8 *device) {
     g_narrow_differ.fetch_add(1, std::memory_order_relaxed);
 }
 
-void QueueCapture(DrawCapture *capture) {
+// ssasr-nx (2026-11-26, batch 4 #1): the render thread's item for a queued draw, a plain function (QueuePrefetchedPlain).
+[[gnu::hot]] void RunCaptureItem(void *arg) {
+  DrawCapture *capture = static_cast<DrawCapture *>(arg);
+  DrawCall call = capture->call;
+  if (!capture->vertices.empty())
+    call.up_vertices = capture->vertices.data();
+  if (!capture->indices.empty())
+    call.up_indices = capture->indices.data();
+  const u8 *device = DeviceForDraw(*capture);
+  if (capture->narrowed)  // blur-nx (2026-11-13, #13's fix)
+    NarrowCheckLocked(*capture, device);
+  banjo::renut_gpu::CountDrawSource(0);
+  // blur-nx (2026-11-10, port 76; its key 215)
+  SetReplayStackHeaders(capture->stack_headers.count ? &capture->stack_headers : nullptr);
+  if (capture->binding) {  // halo3-nx (2026-11-03): after a replay's, this draw's own
+    ApplyBindingLocked(capture->binding);
+    capture->binding = 0;
+  }
+  if (capture->snapshot != SnapshotKind::Whole && ChainConstantsOn()) {
+    // banjo-nx (from sa2-nx) (banjo_renut_snapshot_deltas_constants): every constant is the rebuilt device's (no running device).
+    const ReplayConstants chain{nullptr, ~uint64_t(0), ~uint64_t(0), &g_chain_vs_dirty, &g_chain_ps_dirty,
+                                g_chain_id};
+    DrawStateLocked(device, call, &chain);
+  } else {
+    DrawStateLocked(device, call);
+  }
+  g_chain_hint = {};  // banjo-nx (from sa2-nx): only for the draw itself
+  SetReplayStackHeaders(nullptr);  // blur-nx (2026-11-10, port 76; its key 215)
+  g_capture_pool.Give(capture, true);
+}
+
+[[gnu::hot]] void QueueCapture(DrawCapture *capture) {
   // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_prefetch_next): the capture and its device bytes, written on the game thread's core,
   // are fetched into the render thread's cache while it does the item before this one.
-  render_thread::QueuePrefetched(capture, capture->narrowed ? capture->narrow.get() : capture->state.data(), [capture] {
-    DrawCall call = capture->call;
-    if (!capture->vertices.empty())
-      call.up_vertices = capture->vertices.data();
-    if (!capture->indices.empty())
-      call.up_indices = capture->indices.data();
-    const u8 *device = DeviceForDraw(*capture);
-    if (capture->narrowed)  // blur-nx (2026-11-13, #13's fix)
-      NarrowCheckLocked(*capture, device);
-    banjo::renut_gpu::CountDrawSource(0);
-    // blur-nx (2026-11-10, port 76; its key 215)
-    SetReplayStackHeaders(capture->stack_headers.count ? &capture->stack_headers : nullptr);
-    if (capture->binding) {  // halo3-nx (2026-11-03): after a replay's, this draw's own
-      ApplyBindingLocked(capture->binding);
-      capture->binding = 0;
-    }
-    if (capture->snapshot != SnapshotKind::Whole && ChainConstantsOn()) {
-      // banjo-nx (from sa2-nx) (banjo_renut_snapshot_deltas_constants): every constant is the rebuilt device's (no running device).
-      const ReplayConstants chain{nullptr, ~uint64_t(0), ~uint64_t(0), &g_chain_vs_dirty, &g_chain_ps_dirty,
-                                  g_chain_id};
-      DrawStateLocked(device, call, &chain);
-    } else {
-      DrawStateLocked(device, call);
-    }
-    g_chain_hint = {};  // banjo-nx (from sa2-nx): only for the draw itself
-    SetReplayStackHeaders(nullptr);  // blur-nx (2026-11-10, port 76; its key 215)
-    g_capture_pool.Give(capture, true);
-  });
+  render_thread::QueuePrefetchedPlain(capture, capture->narrowed ? capture->narrow.get() : capture->state.data(),
+                                      &RunCaptureItem, capture);
 }
 
 // ---------------------------------------------------------------------------
@@ -935,11 +1053,13 @@ bool TakeTwinCapture(u32 device_va, const DrawCall &call, DrawCapture *capture) 
   return false;
 }
 
-DrawCapture *Capture(u32 device_va, const DrawCall &call) {
+// ssasr-nx (2026-11-26, batch 4 #35): the per-draw functions are [[gnu::hot]] (GCC keeps them together in .text.hot);
+// the whole capture, outside the chain, is rare in a race.
+[[gnu::cold]] DrawCapture *Capture(u32 device_va, const DrawCall &call) {
   auto *device = GuestPtr<d3d::Device>(device_va);
   if (!device)
     return nullptr;
-  ClearPending(device);
+  ClearPending(device, device_va);
   DrawCapture *capture = g_capture_pool.Take();
   // assign() keeps a pooled capture's storage (Snapshot() made a new vector each time).
   const auto *bytes = reinterpret_cast<const u8 *>(device);
@@ -1028,7 +1148,7 @@ DrawCapture *CaptureDeferred(u32 device_va, const DrawCall &call) {
       !ShaderRegisters(bytes, d3d::kDeviceOffsetPixelShader, RecordKind::PixelShader, true, ps_regs, ps_groups,
                        ps_entry))
     return Capture(device_va, call);
-  ClearPending(device);
+  ClearPending(device, device_va);
   DrawCapture *capture = g_capture_pool.Take();
   capture->narrow_vs = vs_entry;  // blur-nx (2026-11-13, #13's fix): checked on the render thread (NarrowCheckLocked)
   capture->narrow_ps = ps_entry;
@@ -1074,7 +1194,217 @@ DrawCapture *CaptureDeferred(u32 device_va, const DrawCall &call) {
 
 // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_snapshot_deltas): a draw of the chain. Requires g_delta.mutex, held until the capture
 // is queued.
-DrawCapture *CaptureDelta(u32 device_va, const DrawCall &call) {
+// ssasr-nx (2026-11-26, batch 4; the user: "Do all 50 in current batch please"; gpu/ssasr_host50.h): the delta from
+// the marks. Every device write the native setters make marks its chunk (d3d_native.h Touch: a new value only, the
+// compare-on-set), in the device's touch slot: for the drawing device (no slot of its own) a sink nobody else reads.
+// Every write the game's own inline code makes sets the field's dirty tag (m_Pending words 2-4), which TagChunks turns
+// into the chunks the tag may stand for. CaptureDelta compared all 40 read chunks with its shadow at every draw (0.89
+// ms a frame on the console, rc10b; ~3.9 of them changed). Now:
+//  #2:  only the tagged chunks are compared; the marked ones
+//  #45: are taken without a compare (a setter marked them for a new value; taking one changed back is harmless);
+//  #3:  a draw with nothing marked, tagged or dirty is a header alone;
+//  #5:  (row 12) a dirty float constant group the same as the shadow's is left out (72 % of the groups the game wrote
+//       in the race were the same as the ones last pushed); the shadow now follows the groups too;
+//  #6:  the delta written into the capture at its size (no scratch, no second copy), its groups 64 bytes at a time
+//       (constant-size copies: no C library memcpy call, which had 0.6 ms of the game thread);
+//  #43: one path with no per-chunk switch (the old one stays for every other case).
+// The marks' completeness: ssasr_renut_host50_verify compares every chunk as well at every delta and counts what the
+// marks missed (taking it, so the picture stays right); without it, every ssasr_renut_host50_mark_check deltas (64)
+// one is checked so, and a miss turns this path off for the rest of the run (logged), as banjo_renut_tags_check does
+// for the recording devices. banjo_renut_snapshot_deltas_verify checks the rebuilt device as before.
+constexpr u32 kTouchFetchBits = (native::kTouchFetchEnd - native::kTouchFetchBegin) / kDeltaUnitBytes;  // 12
+static_assert(native::kTouchFetchBegin == kDeltaUnreadEnd && native::kTouchFetchEnd == kDeltaVertexF &&
+              native::kTouchTailBegin == kDeltaTailBegin);
+// A touch bit's delta chunk (d3d_native.h MakeTouchTable: the fetch constants' 12 chunks, then the tail's).
+constexpr u32 TouchBitChunk(u32 b) {
+  return b < kTouchFetchBits ? kDeltaUnreadEnd / kDeltaUnitBytes + b : kDeltaHeadChunks + (b - kTouchFetchBits);
+}
+constexpr uint64_t MakeReadTouchBits() {
+  uint64_t m = 0;
+  for (u32 b = 0; b < 64; ++b) {
+    const u32 i = TouchBitChunk(b);
+    if (i < kDeltaChunks && DeltaChunkRead(i))
+      m |= uint64_t(1) << b;
+  }
+  return m;
+}
+constexpr uint64_t kReadTouchBits = MakeReadTouchBits();
+static_assert(std::popcount(kReadTouchBits) == kDeltaReadChunks.count);  // every read chunk has its bit
+u32 g_marked_deltas = 0;  // under the chain's lock: the sparse check's count
+
+inline uint64_t &DeltaMarksOf(u32 device_va) {
+  return native::g_touch[native::TouchSlotOf(device_va)].chunks;
+}
+// A device of the chain whose marks are a sink (no slot of its own: NewOp takes a slot's).
+inline bool DeltaMarksSink(u32 device_va) {
+  return native::TouchSlotOf(device_va) >= native::kTouchSlots;
+}
+bool MarkedDeltasOn(u32 device_va) {
+  return ::ssasr::host50::On(2) && DeltasNarrowOn() &&
+         !::ssasr::host50::g_marks_failed.load(std::memory_order_relaxed) && DeltaMarksSink(device_va);
+}
+void TakeDeltaMarks(u32 device_va) {
+  if (::ssasr::host50::On(2) && DeltaMarksSink(device_va))
+    DeltaMarksOf(device_va) = 0;
+}
+// ssasr-nx (2026-11-26, batch 4, after the console race of 22:50): each touch bit's chunk at compile time (its device
+// offset, its delta index, and which one is the short tail chunk). The first form decided fetch-or-tail and short-or-
+// whole with branches at every chunk, and compared each before the next one's lines were asked for: CaptureDelta
+// took 1.07 ms a frame against the old 40-chunk compare's 0.89. Now the lines of every chunk to compare are asked for
+// first, then the compares run with no branch but the loop's own, each result a bit.
+struct TouchBitTable {
+  u16 at[64] = {};
+  u8 chunk[64] = {};
+  uint64_t short_bits = 0;
+};
+constexpr TouchBitTable MakeTouchBitTable() {
+  TouchBitTable t{};
+  for (u32 b = 0; b < 64; ++b) {
+    const u32 i = TouchBitChunk(b);
+    if (i >= kDeltaChunks)
+      continue;
+    t.at[b] = u16(DeltaChunkOffset(i));
+    t.chunk[b] = u8(i);
+    if (DeltaChunkSize(i) != kDeltaUnitBytes)
+      t.short_bits |= uint64_t(1) << b;
+  }
+  return t;
+}
+constexpr TouchBitTable kTouchBit = MakeTouchBitTable();
+static_assert(std::popcount(kTouchBit.short_bits & kReadTouchBits) <= 1);
+
+// The chunks of 'bits' that differ from the shadow, as touch bits: every line asked for first, then the compares.
+[[gnu::always_inline]] inline uint64_t DifferingChunks(uint64_t bits, const u8 *bytes, const u8 *shadow, bool neon) {
+  for (uint64_t m = bits; m; m &= m - 1) {
+    const u32 at = kTouchBit.at[std::countr_zero(m)];
+    __builtin_prefetch(bytes + at);
+    __builtin_prefetch(shadow + at);
+  }
+  uint64_t differ = 0;
+  for (uint64_t m = bits & ~kTouchBit.short_bits; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    const u32 at = kTouchBit.at[b];
+    differ |= uint64_t(banjo::renut_gpu::Line64Differs(bytes + at, shadow + at, neon)) << b;
+  }
+  for (uint64_t m = bits & kTouchBit.short_bits; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    const u32 at = kTouchBit.at[b];
+    differ |= uint64_t(ShortChunkDiffers(bytes + at, shadow + at, DeltaChunkSize(kTouchBit.chunk[b]))) << b;
+  }
+  return differ;
+}
+
+// The dirty groups of one stage (bit 63 - group) whose bytes differ from the shadow's.
+inline uint64_t ChangedGroups(uint64_t dirty, const u8 *bytes, const u8 *shadow, u32 base, bool neon) {
+  uint64_t changed = 0;
+  for (uint64_t m = dirty; m; m &= m - 1) {
+    const u32 bit = u32(std::countr_zero(m));
+    const u32 at = base + (63 - bit) * kDeltaUnitBytes;
+    changed |= uint64_t(banjo::renut_gpu::Line64Differs(bytes + at, shadow + at, neon)) << bit;
+  }
+  return changed;
+}
+
+[[gnu::hot]] void MarkedDelta(u32 device_va, d3d::Device *device, const u8 *bytes, DrawCapture *capture) {
+  namespace h50 = ::ssasr::host50;
+  DeltaChain &c = g_delta;
+  const bool neon = NeonCompareOn();
+  uint64_t &marks = DeltaMarksOf(device_va);
+  const uint64_t touched = marks & kReadTouchBits;
+  marks = 0;
+  const uint64_t tagged = native::TagChunks(uint64_t(device->m_Pending[2]), uint64_t(device->m_Pending[3]),
+                                            uint64_t(device->m_Pending[4])) &
+                          kReadTouchBits;
+  const uint64_t vs = c.vs | uint64_t(device->m_Pending[0]);
+  const uint64_t ps = c.ps | uint64_t(device->m_Pending[1]);
+  c.vs = c.ps = 0;
+  for (auto &mask : device->m_Pending)
+    mask = 0;
+  const bool blind = h50::On(45);
+  const uint64_t blind_take = blind ? touched : 0;
+  const uint64_t compare = (tagged | touched) & ~blind_take;
+  uint64_t take = blind_take | DifferingChunks(compare, bytes, c.shadow, neon);
+  // The check: the chunks nothing named compared too (each a change the marks missed: taken, and counted).
+  const int every = h50::MarkCheckEvery();
+  const bool check = h50::VerifyOn() || (every > 0 && ++g_marked_deltas >= u32(every));
+  if (check) {
+    g_marked_deltas = 0;
+    if (h50::CensusOn())
+      h50::Add(h50::kMarkChecks);
+    const uint64_t missed = DifferingChunks(kReadTouchBits & ~(tagged | touched), bytes, c.shadow, neon);
+    for (uint64_t m = missed; m; m &= m - 1)
+      h50::MarksMissed(kTouchBit.at[std::countr_zero(m)], tagged | touched);
+    take |= missed;
+  }
+  const bool groups_compared = h50::On(5);
+  const uint64_t vs_take = groups_compared ? ChangedGroups(vs, bytes, c.shadow, kDeltaVertexF, neon) : vs;
+  const uint64_t ps_take = groups_compared ? ChangedGroups(ps, bytes, c.shadow, kDeltaPixelF, neon) : ps;
+  // The delta at its size, written in place: the header, the chunks in their order, the groups (the vertex shader's
+  // first, each stage's from group 0: ForEachGroupRun's order, which the render thread reads).
+  u32 chunk_bytes = u32(std::popcount(take & ~kTouchBit.short_bits)) * kDeltaUnitBytes;
+  for (uint64_t m = take & kTouchBit.short_bits; m; m &= m - 1)
+    chunk_bytes += DeltaChunkSize(kTouchBit.chunk[std::countr_zero(m)]);
+  const u32 groups = u32(std::popcount(vs_take) + std::popcount(ps_take));
+  const u32 size = u32(sizeof(DeltaHeader)) + chunk_bytes + groups * kDeltaUnitBytes;
+  // Grown only, never shrunk: resize() fills what it adds with zeros a byte at a time (seen in the console profile),
+  // and nothing reads a delta capture's size (the header says what follows; HeldBytes counts the capacity).
+  auto &out = capture->state;
+  if (out.size() < size)
+    out.resize(size);
+  u8 *const begin = out.data();
+  u8 *to = begin + sizeof(DeltaHeader);
+  DeltaHeader h{};
+  for (uint64_t m = take; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    const u32 at = kTouchBit.at[b], i = kTouchBit.chunk[b];
+    if (!((kTouchBit.short_bits >> b) & 1)) [[likely]] {
+      std::memcpy(c.shadow + at, bytes + at, kDeltaUnitBytes);
+      std::memcpy(to, bytes + at, kDeltaUnitBytes);
+      to += kDeltaUnitBytes;
+    } else {
+      const u32 csize = DeltaChunkSize(i);
+      std::memcpy(c.shadow + at, bytes + at, csize);
+      std::memcpy(to, bytes + at, csize);
+      to += csize;
+    }
+    h.chunks[i / 64] |= uint64_t(1) << (i % 64);
+  }
+  for (const auto [dirty, base] : {std::pair{vs_take, kDeltaVertexF}, std::pair{ps_take, kDeltaPixelF}}) {
+    // In group order (bit 63 - group: the highest bit first), as ForEachGroupRun gives them.
+    for (uint64_t m = dirty; m;) {
+      const u32 group = u32(std::countl_zero(m));
+      const u32 at = base + group * kDeltaUnitBytes;
+      std::memcpy(to, bytes + at, kDeltaUnitBytes);
+      if (groups_compared)
+        std::memcpy(c.shadow + at, bytes + at, kDeltaUnitBytes);
+      to += kDeltaUnitBytes;
+      m &= ~(uint64_t(1) << (63 - group));
+    }
+  }
+  h.vs = vs_take;
+  h.ps = ps_take;
+  std::memcpy(begin, &h, sizeof(h));
+  capture->snapshot = SnapshotKind::Delta;
+  ++c.deltas;
+  c.bytes += size;
+  const u32 chunks = u32(std::popcount(take));
+  c.chunks += chunks;
+  c.groups += groups;
+  if (h50::CensusOn()) {
+    h50::Add(h50::kDeltas);
+    h50::Add(h50::kChunksMarked, uint64_t(std::popcount(tagged | touched)));
+    h50::Add(h50::kChunksCompared, uint64_t(std::popcount(compare)));
+    h50::Add(h50::kChunksTaken, chunks);
+    h50::Add(h50::kChunksTakenBlind, uint64_t(std::popcount(blind_take)));
+    if (!(tagged | touched | vs | ps))
+      h50::Add(h50::kEmptyDeltas);
+    h50::Add(h50::kGroupsDirty, uint64_t(std::popcount(vs) + std::popcount(ps)));
+    h50::Add(h50::kGroupsSame, uint64_t(std::popcount(vs) + std::popcount(ps)) - groups);
+    h50::Add(h50::kDeltaBytes, size);
+  }
+}
+
+[[gnu::hot]] DrawCapture *CaptureDelta(u32 device_va, const DrawCall &call) {
   auto *device = GuestPtr<d3d::Device>(device_va);
   if (!device)
     return nullptr;
@@ -1089,6 +1419,7 @@ DrawCapture *CaptureDelta(u32 device_va, const DrawCall &call) {
     // The chain's first draw (or a frame's): the whole device, which the render thread takes as its own.
     for (auto &mask : device->m_Pending)
       mask = 0;
+    TakeDeltaMarks(device_va);  // ssasr-nx (2026-11-26, batch 4 #2): the shadow is the whole device now
     capture->state.assign(bytes, bytes + d3d::kDeviceSnapshotSize);
     std::memcpy(c.shadow, bytes, d3d::kDeviceSnapshotSize);
     c.device.store(device, std::memory_order_relaxed);
@@ -1096,6 +1427,8 @@ DrawCapture *CaptureDelta(u32 device_va, const DrawCall &call) {
     capture->snapshot = SnapshotKind::Rebase;
     ++c.rebases;
     c.bytes += d3d::kDeviceSnapshotSize;
+  } else if (MarkedDeltasOn(device_va)) {
+    MarkedDelta(device_va, device, bytes, capture);  // ssasr-nx (2026-11-26, batch 4 #2-#6, #43-#45)
   } else {
     const uint64_t vs = c.vs | uint64_t(device->m_Pending[0]);
     const uint64_t ps = c.ps | uint64_t(device->m_Pending[1]);
@@ -1261,9 +1594,14 @@ std::string SnapshotDeltaReport() {
 // bangaio-nx (2026-10-29, v6, banjo_renut_delta_prefetch): the lines CaptureDelta is about to compare, the device's and
 // the shadow's, asked for at once (prfm: a hint, which cannot fault). The game's own work between two draws pushes them
 // out of the L1, and the compare then waited on them a group at a time.
-void PrefetchDeltaLines(u32 device_va) {
+[[gnu::hot]] void PrefetchDeltaLines(u32 device_va) {
   const u8 *device = GuestPtr<const u8>(device_va);
   if (!device)
+    return;
+  // ssasr-nx (2026-11-26, batch 4 #4): with the marked deltas (#2) MarkedDelta asks for the lines it compares itself,
+  // all of them before its first compare (the console race of 22:50: this pass, which worked the marks and the tags out
+  // a second time, took 0.28 ms a frame against the old 40 chunks' 0.20).
+  if (MarkedDeltasOn(device_va))
     return;
   const DeltaRuns &runs = DeltasNarrowOn() ? kDeltaReadRuns : kDeltaAllRuns;
   for (u32 r = 0; r < runs.count; ++r) {
@@ -1275,7 +1613,7 @@ void PrefetchDeltaLines(u32 device_va) {
   }
 }
 
-void QueueDraw(u32 device_va, const DrawCall &call, u32 up_vertex_bytes, u32 up_index_bytes) {
+[[gnu::hot]] void QueueDraw(u32 device_va, const DrawCall &call, u32 up_vertex_bytes, u32 up_index_bytes) {
   // blur-nx (2026-11-18, the census's #29): the immediate draws and their queueing time on the game threads.
   struct HbScope {
     bool on;
@@ -1289,20 +1627,37 @@ void QueueDraw(u32 device_va, const DrawCall &call, u32 up_vertex_bytes, u32 up_
   } hb_scope{::renut::gpu::host_batch::CensusOn(),
              ::renut::gpu::host_batch::CensusOn() ? ::renut::gpu::host_batch::Ticks() : 0};
   NoteDrawer(device_va);  // blur-nx (2026-11-13, M-31's census)
+  namespace h50 = ::ssasr::host50;
+  struct H50Scope {  // ssasr-nx (2026-11-26, batch 4 #50): the draw's host time (the census)
+    uint64_t t0;
+    ~H50Scope() {
+      if (t0) {
+        h50::Add(h50::kDrawCalls);
+        h50::Add(h50::kDrawTicks, h50::Ticks() - t0);
+      }
+    }
+  } h50_scope{h50::CensusOn() ? h50::Ticks() : 0};
   const bool deltas = DeltasOn();  // bangaio-nx (2026-10-29, ARM): its static's guard read once, not three times
   if (deltas && DeltaPrefetchOn())
     PrefetchDeltaLines(device_va);  // bangaio-nx (2026-10-29, v6)
-  FlushDeferredVertices(device_va);
+  // ssasr-nx (2026-11-26, batch 4 #15): the two flushes' fast paths inline (their counts of this device: blur-nx's
+  // blur_renut_flush_fast_local form), not two calls and their statics' guards at every draw.
+  if (!(h50::On(15) && HookFastPathsOn() && RecordedVerticesNoneFor(device_va) &&
+        DeferredOf(device_va).load(std::memory_order_acquire) == 0))
+    FlushDeferredVertices(device_va);
   RunReadyCallbacks();
   // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_snapshot_deltas): made and queued under the chain's lock.
-  std::unique_lock<std::mutex> chain;
+  std::unique_lock<ChainMutex> chain;
   if (deltas)
-    chain = std::unique_lock<std::mutex>(g_delta.mutex);
+    chain = std::unique_lock<ChainMutex>(g_delta.mutex);
   // blur-nx (2026-11-13, #51): another device's Begin*Vertices delta waiting: this draw whole, outside the chain.
   const bool cross = deltas && g_delta.deferred_device && g_delta.deferred_device != device_va;
   if (cross)
     ++g_delta.cross;
+  const uint64_t capture_t0 = h50::CensusOn() ? h50::Ticks() : 0;
   DrawCapture *capture = deltas && !cross ? CaptureDelta(device_va, call) : Capture(device_va, call);
+  if (capture_t0)
+    h50::Add(h50::kCaptureTicks, h50::Ticks() - capture_t0);
   if (!capture)
     return;
   if (call.up_vertices)
@@ -1332,7 +1687,7 @@ void QueueDeferredDraw(u32 device_va, const DrawCall &call, const u8 *scratch, u
   // draw. A draw that will not be queued (no scratch) stays a whole capture outside the chain.
   // blur-nx (2026-11-13, #51): not while another device's delta waits (then a whole capture below, outside the chain).
   if (DeltasOn() && DeferredChainOn() && scratch) {
-    std::unique_lock<std::mutex> chain(g_delta.mutex);
+    std::unique_lock<ChainMutex> chain(g_delta.mutex);
     if (g_delta.deferred_device && g_delta.deferred_device != device_va) {
       ++g_delta.cross;  // blur-nx (2026-11-13, #51): the whole capture below
     } else {
@@ -1365,9 +1720,9 @@ void QueueDeferredDraw(u32 device_va, const DrawCall &call, const u8 *scratch, u
   {
     // banjo-nx (from sa2-nx) (banjo_renut_snapshot_deltas): a whole capture (queued later than made: outside the chain), whose dirty
     // constant groups ClearPending hands to the chain's next delta.
-    std::unique_lock<std::mutex> chain;
+    std::unique_lock<ChainMutex> chain;
     if (DeltasOn())
-      chain = std::unique_lock<std::mutex>(g_delta.mutex);
+      chain = std::unique_lock<ChainMutex>(g_delta.mutex);
     capture = CaptureDeferred(device_va, call);  // blur-nx (2026-11-13, #13): Capture() unless narrowed
     if (DeltasOn())
       ++g_delta.whole;
@@ -1397,9 +1752,9 @@ void FlushDeferredVertices(u32 device_va) {
     return;
   // banjo-nx (2026-10-20, from futari-nx, banjo_renut_deferred_chain): a chain draw is queued under the chain's lock
   // (taken before the deferred map's, as QueueDeferredDraw takes them), so no draw of the chain is made or queued between.
-  std::unique_lock<std::mutex> chain;
+  std::unique_lock<ChainMutex> chain;
   if (DeltasOn() && DeferredChainOn())
-    chain = std::unique_lock<std::mutex>(g_delta.mutex);
+    chain = std::unique_lock<ChainMutex>(g_delta.mutex);
   DeferredDraw deferred;
   {
     std::lock_guard lock(g_deferred_mutex);

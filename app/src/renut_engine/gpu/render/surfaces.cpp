@@ -1,6 +1,7 @@
 /**
  * @file    gpu/render/surfaces.cpp
  */
+#include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
 #include "renut_engine/gpu/render/surfaces.h"
 
 #include <algorithm>
@@ -60,6 +61,9 @@ REXCVAR_DEFINE_STRING(renut_resolution, "720p", "Nuts&Bolts/Graphics",
                       "Internal render resolution, by its height: 480p, 720p (the game's own), "
                       "1080p, 1440p or 4K (2160 lines). Applies from the next frame.")
     .allowed({"480p", "720p", "1080p", "1440p", "4K"});
+
+// ssasr-nx (2026-11-26, batch 4 #17): CaptureStackHeaders latches it (banjo_renut_tuning.cpp defines it).
+REXCVAR_DECLARE(bool, blur_renut_stack_surface_headers);  // banjo_renut_tuning.cpp
 
 namespace renut::gpu {
 
@@ -1422,8 +1426,34 @@ HostSurface *SampleGridAliasLocked(const HostSurface *s) {
 // blur-nx (2026-11-10, port 76; its key 215; see surfaces.h): the operation being replayed (render thread).
 const StackHeaderSet *g_replay_stack_headers = nullptr;
 
+// ssasr-nx (2026-11-26, batch 4 #17, ssasr_renut_host50): the draw's surfaces first, with the keys latched (two calls
+// and three statics' guards a draw before: 0.09 ms a frame of the game thread): with only the stack's headers kept
+// (banjo_renut_all_surface_headers off, the default) and none of the five bound surfaces on the stack (the usual
+// draw), nothing is captured, as the loop below finds. 1: off, 2: the stack's, 3: every bound surface's.
+int g_stack_header_mode = 0;
+[[gnu::noinline, gnu::cold]] int LatchStackHeaderMode() {
+  const bool on = REXCVAR_GET(blur_renut_stack_surface_headers);
+  g_stack_header_mode = !on ? 1 : AllSurfaceHeadersOn() ? 3 : 2;
+  return g_stack_header_mode;
+}
+
 void CaptureStackHeaders(const u8 *device, StackHeaderSet &out) {
   out.count = 0;
+  if (::ssasr::host50::On(17) && device) {
+    const int mode = g_stack_header_mode ? g_stack_header_mode : LatchStackHeaderMode();
+    if (mode == 1 || banjo::renut_gpu::g_ab_off_plain == 215)  // (StackSurfaceHeadersOn's A/B half)
+      return;
+    if (mode == 2) {
+      u32 w[5];
+      std::memcpy(w, device + d3d::kDeviceOffsetRenderTargets, 16);
+      std::memcpy(w + 4, device + d3d::kDeviceOffsetDepthStencil, 4);
+      bool any = false;
+      for (const u32 v : w)
+        any |= StackVa(__builtin_bswap32(v));
+      if (!any)
+        return;
+    }
+  }
   if (!device || !banjo::renut_gpu::StackSurfaceHeadersOn())
     return;
   const auto be = [device](u32 off) {

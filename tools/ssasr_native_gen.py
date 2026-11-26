@@ -193,7 +193,11 @@ def written_back(body):
 
 
 def externs(body):
-    return sorted(set(re.findall(r'\b((?:__imp__)?sub_[0-9A-F]{8})\(ctx, base\)', '\n'.join(body))))
+    # batch 4 (2026-11-26): and the targets the guarded direct calls of tools/indirect_calls.py name in
+    # REX_PROMOTED_CALL (the PC build's check takes the function's address; the Switch's is nothing).
+    text = '\n'.join(body)
+    return sorted(set(re.findall(r'\b((?:__imp__)?sub_[0-9A-F]{8})\(ctx, base\)', text)) |
+                  set(re.findall(r'REX_PROMOTED_CALL\(0x[0-9A-F]+, ((?:__imp__)?sub_[0-9A-F]{8})\)', text)))
 
 
 def main():

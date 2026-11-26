@@ -50,7 +50,11 @@ fp_moves_modeless = true
 #     restore helpers are kept by name by the generator; the other 130 (MSVC unwind funclets taking their frame in r12,
 #     a vector family saving v48-v59 through helpers, the RET ones) are kept below.
 non_volatile_as_local = true
-non_volatile_as_local_keep = ["v64-v127"]
+# ssasr-nx (2026-11-26, batch 4 row 21): v66-v119 as locals too. tools/read_before_write.py on a tree generated with
+# no keep at all (out/audit/gen3, rbw_gen3.txt) found nine functions reading a VMX128 register above v63 before writing
+# it, all of them v120-v127 save one read each of v64 and v65 and sub_824E79B0's of v117 and v119 (none in the race's profile): those stay in ctx, as the
+# base keeps the whole range. 3,433 ctx.v66-v119 references of the generated code become locals.
+non_volatile_as_local_keep = ["v64-v65", "v117", "v119", "v120-v127"]
 elide_lr_stores = true
 non_argument_as_local = true
 non_volatile_as_local_exclude = [

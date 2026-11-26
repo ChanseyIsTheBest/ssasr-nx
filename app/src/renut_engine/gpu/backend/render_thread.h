@@ -46,6 +46,8 @@ void QueueUnlocked(std::function<void()> work);
 // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_prefetch_next): as Queue, and the two addresses (each may be null)
 // are prefetched while the item before it runs.
 void QueuePrefetched(const void *prefetch0, const void *prefetch1, std::function<void()> work);
+// ssasr-nx (2026-11-26, batch 4 #1): the same with a plain function and its argument (no std::function).
+void QueuePrefetchedPlain(const void *prefetch0, const void *prefetch1, void (*fn)(void *), void *arg);
 
 // Writes 'fence' to the guest word at 'completion_va' (the device's fence
 // completion, which IsFencePending and BlockOnFence read) once the work queued

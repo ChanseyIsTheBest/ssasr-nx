@@ -124,6 +124,10 @@ def main():
     run(tool('pch_no_volatile.py'), pch)
     run(tool('indirect_calls.py'), '--gen', gen, '--promote', PROMOTIONS)
     # REQUIRED with pch_no_volatile.py: without barriers GCC turns guest polling loops into infinite loops.
+    # ssasr-nx (2026-11-26, batch 4 row 24): REX_LOOP_BARRIER_W back to the plain form first (loop_barriers.py and the
+    # copies know only that); tools/ssasr_loose_barriers.py marks them again at the end.
+    run(tool('ssasr_loose_barriers.py'), '--gen', gen, '--restore')
+    run(tool('ssasr_stale_census.py'), '--gen', gen, '--restore')  # batch 4: its _R exit restores back too
     run(tool('loop_barriers.py'), gen)
     run(tool('pch_cold_traps.py'), pch)
     # Undo and redo in one pass: a function hooked since the last run (a new native) must be called through its hook
@@ -290,6 +294,16 @@ def main():
     # ssasr-nx (2026-11-26, the non-exact batch rows 4-5): the same exact rewrites (vector copies as bytes, stack loads
     # taking the stored value) in every copy's running form; last, after the generators that check a copy's text.
     run(tool('ssasr_copy_rewrites.py'))
+    # batch 4 #28: a hand native's call in a copy without the reloads of what it stored, when the native ran.
+    run(tool('ssasr_native_reloads.py'), '--gen', gen)
+    # ssasr-nx (2026-11-26, batch 4): the stale-read census of the frame elisions (nothing without REX_SSASR_STALE_CENSUS);
+    # last, after every step that writes the store and load macros.
+    # batch 4 row 11: the redundancy census's hook at the top of every copy (nothing without REX_SSASR_MEMO_CENSUS).
+    run(tool('ssasr_memo_census.py'))
+    # batch 4 row 24: the barriers of loops that write guest memory as REX_LOOP_BARRIER_W (nothing with
+    # REX_SSASR_LOOSE_BARRIERS), on the final text of the generated files and the copies.
+    run(tool('ssasr_loose_barriers.py'), '--gen', gen)
+    run(tool('ssasr_stale_census.py'), '--gen', gen)
     config = open(os.path.join(APP, 'renut_config.toml'), encoding='utf-8').read()
     extras = [name for key, name in (('non_volatile_as_local', 'non-volatile locals'), ('non_argument_as_local', 'non-argument locals'),
                                      ('fp_mode_lookahead', 'fp mode lookahead'), ('div_inline', 'CPU rounds 1-3'))

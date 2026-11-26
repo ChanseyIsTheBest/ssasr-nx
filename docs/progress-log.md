@@ -155,3 +155,16 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   copies, the copy rewrites), one taken back after the PC census (denormal flush: integers ride float copies), the
   rest each a project of its own (docs/ssasr-notes.md). Console race: 34.9 fps against rc9's 32.7 on the same
   stretch, the main thread 25.90 ms of CPU a frame against 27.36. rc10b: builds/2026-11-26_1850_rc10b_nonexact.
+- 2026-11-26 19:15-23:40, batch 4 (the user: "Work nonstop implement all those censuses please also implement the 10
+  things you didnt implement in another big batch", then row 12, then "Do all 50 in current batch please"): the
+  censuses (the differential float census: 2,292 of 112 M single operations a ulp apart, none more; the relaxed flags'
+  guard census: zero signs, so -fno-signed-zeros came out; the stale-read census with its readers' addresses; the
+  memo, compare-and-swap and underrun censuses), rows 15, 21 and 24 (row 24's barriers kept in the ten functions
+  tools/find_self_loops.py found spinning), row 12 and the game thread's host code (gpu/ssasr_host50.h: 24 of the two
+  tables' 50 in code, 6 there already, 20 not done with the reason in docs/ssasr-notes.md). Checked by the PC guard
+  (four known artefacts), the delta verify (no difference), the marks' verify (4 misses, fixed) and the self-loop
+  check. Console (normal clocks, the same Seaside Hill race): 36.2 fps against rc10b's 34.9, the game thread 24.69 ms
+  of CPU a frame against 26.74, the render thread 14.70 against 16.43; the second MarkedDelta brought the capture back
+  to 1.08 us a draw (rc10b 1.01, the first form 1.41). builds/2026-11-26_2245_batch4 (md5 9b583ab2) and
+  2026-11-26_2320_batch4b (md5 2d5a472d). Disk: 9.6 GB of superseded packages, build trees and run captures deleted
+  at the user's word.

@@ -2,6 +2,7 @@
  * @file    gpu/backend/render_thread.cpp
  */
 #include "renut_engine/gpu/backend/render_thread.h"
+#include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
 #include "renut_engine/gpu/stage_census.h"  // blur-nx (2026-11-17, the Renut audit's census)
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
 #include "renut_engine/gpu/sasrt_gpu_round.h"  // sasrt-nx (2026-11-20): the second render-thread round
@@ -113,6 +114,10 @@ struct Item {
   std::function<void()> work;
   bool locked = true;  // run with State().mutex held
   const void *prefetch[2] = {};  // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_prefetch_next): fetched while the item before runs
+  // ssasr-nx (2026-11-26, batch 4 #1): a plain item instead (QueuePrefetchedPlain: the game's draws): a function and
+  // its argument, no std::function to build, move into the ring, call through its invoker and destroy.
+  void (*plain)(void *) = nullptr;
+  void *arg = nullptr;
 };
 
 // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_prefetch_next): the next item's data into the cache (its first lines).
@@ -275,6 +280,15 @@ thread_local bool t_render_thread = false;
 
 void Execute(Item &item) {
   ::renut::gpu::census::Scope census_scope(::renut::gpu::census::kRunItem);  // blur-nx (2026-11-17)
+  if (item.plain) {  // ssasr-nx (2026-11-26, batch 4 #1)
+    if (item.locked) {
+      std::lock_guard lock(State().mutex);
+      item.plain(item.arg);
+    } else {
+      item.plain(item.arg);
+    }
+    return;
+  }
   if (item.locked) {
     std::lock_guard lock(State().mutex);
     item.work();
@@ -359,7 +373,10 @@ void RunRing() {
       if (!batch_clock)
         g_item_start = item_start;
       Execute(slot.item);
-      slot.item.work = nullptr;  // the closure's captures go now, as the batch's cleared vector freed them
+      if (slot.item.plain)  // ssasr-nx (2026-11-26, batch 4 #1): nothing to destroy
+        slot.item.plain = nullptr;
+      else
+        slot.item.work = nullptr;  // the closure's captures go now, as the batch's cleared vector freed them
       slot.seq.store(pos + kRingSlots, std::memory_order_release);
       ++pos;
       g_dequeue.store(pos, std::memory_order_relaxed);
@@ -540,7 +557,7 @@ std::atomic<void (*)()> g_before_push2{nullptr};
 // item was not queued (the ring is full and this is the render thread, which cannot wait for itself). The wake decision
 // is Push's: a non-draw item, or WakeBatch draws not yet taken, wakes a render thread that is going to sleep (RunRing
 // says why no wake is lost).
-bool PushRing(Item &&item, bool draw) {
+[[gnu::hot]] bool PushRing(Item &&item, bool draw) {
   uint64_t pos = g_enqueue.load(std::memory_order_relaxed);
   RingSlot *slot;
   for (;;) {
@@ -608,6 +625,13 @@ bool PushRing(Item &&item, bool draw) {
   return true;
 }
 
+// ssasr-nx (2026-11-26, batch 4 #1): the ring's push of a ready item (Push's and PushPlain's).
+void PushItem(Item &&item, bool draw) {
+  if (g_accepting.load(std::memory_order_acquire) && PushRing(std::move(item), draw))
+    return;
+  Execute(item);  // stopping, or the render thread's own item in a full ring: run here, as Push does
+}
+
 void Push(std::function<void()> work, bool locked, const void *prefetch0 = nullptr,
           const void *prefetch1 = nullptr, bool draw = false) {
   BeforePush();  // vivapinata-nx (2026-11-11): a held tile run goes in first
@@ -666,6 +690,30 @@ void QueueUnlocked(std::function<void()> work) {
 
 void QueuePrefetched(const void *prefetch0, const void *prefetch1, std::function<void()> work) {
   Push(std::move(work), true, prefetch0, prefetch1, true);  // banjo-nx (from sa2-nx): the game's draws (banjo_renut_wake_batch)
+}
+
+// ssasr-nx (2026-11-26, batch 4 #1, ssasr_renut_host50): a draw as a plain item (a function and its argument).
+[[gnu::hot]] void QueuePrefetchedPlain(const void *prefetch0, const void *prefetch1, void (*fn)(void *), void *arg) {
+  namespace h50 = ::ssasr::host50;
+  if (h50::CensusOn()) {
+    h50::Add(h50::kPushes);
+    if (h50::On(1) && LockfreeOn())
+      h50::Add(h50::kPlainPushes);
+  }
+  if (!h50::On(1) || !LockfreeOn()) {
+    Push([fn, arg] { fn(arg); }, true, prefetch0, prefetch1, true);
+    return;
+  }
+  BeforePush();
+  if (!g_started.load(std::memory_order_acquire)) [[unlikely]]
+    Start();
+  Item item;
+  item.locked = true;
+  item.prefetch[0] = prefetch0;
+  item.prefetch[1] = prefetch1;
+  item.plain = fn;
+  item.arg = arg;
+  PushItem(std::move(item), true);
 }
 
 void QueueFenceCompletion(u32 completion_va, u32 fence, uint64_t after_callback) {

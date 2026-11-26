@@ -176,7 +176,42 @@ struct Counting {
   void Hand(uint32_t which, uint32_t n) { ::banjo::hand::Count(which, n); }
 };
 
+// ssasr-nx (2026-11-26, batch 4 row 11): the redundancy census of the copies (REX_SSASR_MEMO_CENSUS, a PC census
+// build; tools/ssasr_memo_census.py puts REX_SSASR_MEMO_NOTE(addr) at the top of every copy's running form). Each copy
+// hashes its argument registers (r3-r10, f1-f8) at entry and counts the calls whose hash is one of its last eight:
+// the most a memo keyed by the arguments could skip (an upper bound: memory the function reads can differ).
+struct MemoSite {
+  uint32_t addr = 0;
+  std::atomic<uint64_t> calls{0}, repeats{0};
+  uint64_t recent[8] = {};
+  uint32_t next = 0;
+  MemoSite* link = nullptr;
+};
+void MemoRegister(MemoSite* site, uint32_t addr);
+[[gnu::always_inline]] inline void MemoNote(MemoSite& site, uint32_t addr, const PPCContext& ctx) {
+  if (site.addr == 0) [[unlikely]] MemoRegister(&site, addr);
+  uint64_t h = 0x9E3779B97F4A7C15ull;
+  const uint64_t words[] = {ctx.r3.u64, ctx.r4.u64, ctx.r5.u64, ctx.r6.u64, ctx.r7.u64, ctx.r8.u64, ctx.r9.u64,
+                            ctx.r10.u64, ctx.f1.u64, ctx.f2.u64, ctx.f3.u64, ctx.f4.u64, ctx.f5.u64, ctx.f6.u64,
+                            ctx.f7.u64, ctx.f8.u64};
+  for (uint64_t w : words) h = (h ^ w) * 0x100000001B3ull;
+  site.calls.fetch_add(1, std::memory_order_relaxed);
+  for (uint64_t r : site.recent)
+    if (r == h) {
+      site.repeats.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+  site.recent[site.next++ & 7] = h;
+}
+
 }  // namespace banjo::hot
+
+#if defined(REX_SSASR_MEMO_CENSUS) && !defined(__SWITCH__)
+#define REX_SSASR_MEMO_NOTE(addr) \
+  do { static ::banjo::hot::MemoSite rex_memo_site_; ::banjo::hot::MemoNote(rex_memo_site_, (addr), ctx); } while (0)
+#else
+#define REX_SSASR_MEMO_NOTE(addr) ((void)0)
+#endif
 
 // The stores of the copies (tools/localize_native.py renames REX_STORE_* to these): recorded, then made.
 #define BANJO_HOT_STORE_U8(x, y) (s.Note((u32)(x), 1) ? (void)(REX_STORE_U8(x, y)) : (void)0)

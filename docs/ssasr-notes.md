@@ -1229,3 +1229,165 @@ threads' placement adds little (within the run-to-run spread) and fills core 3 (
 thread takes most of it; Blur's first four-core run stuttered with a full core 3): its keys are in the test toml only.
 The relaxed floats' picture on the console: the menus and the race as before (no difference seen in the screenshots;
 not a pixel comparison). rc10b: builds/2026-11-26_1850_rc10b_nonexact (NRO md5 18cfed52..., the test toml beside it).
+
+## Batch 4: the censuses, the ten rows left and the game thread's host code (2026-11-26, 19:15 on; the user: "Work nonstop implement all those censuses please also implement the 10 things you didnt implement in another big batch", "Lets do 12 in this batch now", "Do all 50 in current batch please")
+
+### The censuses
+
+- **The differential float census** (rex/ppc/diet_ops.h RexLooseDiffCensus, slots 41-47; tools/ssasr_float_loose.py's
+  census forms, fma_single.h): every single operation whose input is not a single computes the relaxed form beside
+  the exact one. The PC race (out/pc_runs/census_batch4): 18,867 of 112 M single operations had such an input; the
+  relaxed result was one ulp or less from the exact one in 2,292, the same in the rest, never more than one ulp apart,
+  never a NaN or an infinity the exact one does not give. SSASR_RELAXED_FLOATS's single operations change a float's
+  last bit in about 0.002 % of operations.
+- **The VMX estimates with one Newton step**: the device's own fuzz test (sasrt_test_vmx_fuzz in the console toml,
+  "[vmxfuzz]" lines): 16 M lanes each; vrsqrtefp at most 196 ulp from the exact value, vrefp 129 (about 16 bits;
+  the Xenon's own estimates are about 12), as expected.
+- **The relaxed compiler flags** (CMake SSASR_GUARD_RELAXED_FLAGS: the copies with -ffp-contract=fast
+  -fno-signed-zeros -freciprocal-math, the generated originals without, the guard between them): run P2 (out/pc_runs/guard_flags_p2): 72 differences in 67 copies, every one a zero's
+  sign (memory 0x80 against 0x00, a v0 lane 0x80000000 against 0): -fno-signed-zeros came out of
+  SSASR_RELAXED_FLOATS; -ffp-contract=fast and -freciprocal-math stay. (x86-64-v2
+  has no FMA: the fused forms only on ARM.)
+- **The stale-read census of the frame elisions** (tools/ssasr_stale_census.py, CMake SSASR_STALE_CENSUS): the elided
+  stores write 0xDEADBEEF and every 4- and 8-byte guest load counts reads of it, the exit block's restores excepted
+  (their values are dead: marked REX_LOAD_D_U*_R). The first form counted those restores (705 M "reads"); the second (out/pc_runs/h50_verify) still counted
+  405 M, and RexStaleHit now notes each reader's return address: the top 40 sites (170 M) are the guard's own
+  memory compare (banjo::hot::Check) and exit restores in shapes the marker did not know (the FPR restores, the
+  link register's reload before mtlr, restores before a tail branch into the restgpr helpers, the copies' exits
+  written as { ...; return; } with an .s64 r1 update): every one dead (the registers are locals). Not yet
+  counted: the reads outside the top 40 (the marker extended to those shapes, then a census build again).
+- **-fno-trapping-math** (static): 17 generated files write the FPSCR (the rounding mode: 144 changes a race, 72 to
+  round-toward-zero); all 17 are in app/generated/fp_env_files.txt and keep -ftrapping-math; no copy writes it.
+  To check again with LTO (inlining across files).
+- **Audio underruns** (perf counters 24 / 25, "requests without data", in rex_profile.log): rc9 0, rc10 0, rc10b 649
+  (the audio thread on core 3 and the main thread at 0x3A; the menus and the race's start). The thread keys stay out
+  of the shipped toml.
+- **The guard on the final tree** (the promotions, the copies after the hand.txt fix): out/pc_runs/p3p4_batch4 and h50_verify (dense guard, 202-223 M calls
+  compared): four differences, all known: three the census's poison word (an elided store the original wrote as
+  0xDE..., the copy as the value) and sub_82456D90's documented one.
+- **The compare-and-swap census** (Blur's #32, already in the PC build): 3.69 M guest compare-and-swaps in the race,
+  62 % on words one thread uses: about 250 a frame, nothing to win with plain operations (row 28's loose form).
+- **The redundancy census** (row 11; cpu/banjo_hot_common.h MemoSite, tools/ssasr_memo_census.py, CMake
+  SSASR_MEMO_CENSUS): calls whose argument registers repeat one of the copy's last eight sets. The most: sub_823BE7E0
+  25 % of ~220 calls a frame (audio), sub_82658368 99 % of ~17, sub_82446C08 19 %, sub_82445F90 38 %, sub_826199F8
+  89 % of ~10: cheap functions, few calls, and arguments that are pointers (what they read can differ). No memo
+  worth its risk.
+
+### The ten rows
+
+- **Row 15** (double operations in float): only 98 sites have a double operation rounded to single in place next;
+  tools/ssasr_float_loose.py writes them as the single operation (REX_F*S_L: exact by default, relaxed with the switch).
+- **Row 21** (v64-v127 in host registers): app/renut_config.toml keeps ["v64-v65", "v117", "v119", "v120-v127"]
+  instead of the whole range: tools/read_before_write.py on trees generated without any (out/audit/gen3, gen4) found
+  nine functions reading those before writing them (none in the race's profile); 3,433 references of v66-v119 in the
+  generated code become locals.
+- **Row 24** (loop barriers): tools/ssasr_loose_barriers.py writes the barriers of loops that write guest memory as
+  REX_LOOP_BARRIER_W (9,307 of about 20,700), nothing with REX_SSASR_LOOSE_BARRIERS (SSASR_NON_EXACT).
+  tools/find_self_loops.py on the first Switch ELF: 10 new branches to themselves in recompiled functions (rc10b, every
+  barrier kept: 2, the game's own): sub_822CD4E8, sub_82362A88, sub_82364868, sub_82386428, sub_8238BAA8, sub_8238BFA8,
+  sub_8238C4C0, sub_8238C798, sub_8238CBB8, sub_823C6008 (GCC proved a loop endless once its barrier was gone: a wait on
+  memory another thread writes, a hang on the console). Those ten keep every barrier (the tool's KEEP list); the
+  rebuilt ELF: 18 branches to themselves, 2 in recompiled functions: rc10b's exactly.
+- **Row 28** (atomics in copies): the exact form is already in the copier (sasrt-nx's SASRT_LOCALIZE_ATOMICS, on); the
+  loose form has nothing to win (the census above).
+- **Row 11** (memoisation): the census above; nothing built.
+- **Row 17** (write-once globals): a value known only at run time cannot be folded by the compiler; read from a host
+  copy it costs the same load. Nothing to build.
+- **Row 8** (the C library): the SDK's [rexcrt] table maps nothing in any port (banjo-nx lists 38 addresses and keeps
+  them out of its codegen); the race's only hot C-library function is memcpy, which has a native.
+- **Rows 12, 19, 22** (constants straight to the renderer, loop versioning, pinned base / ctx): not built. Row 12
+  needs a new interface between the copies and Renut (the constants go through memcpy into the device's guest memory,
+  which CaptureDelta reads); row 19 an alias analysis of guest addresses in the copies; row 22 a new signature for
+  every guest function (PPCFunc takes ctx and base; the SDK's tables, the hooks and every host call into game code use
+  it), with host callbacks into game code setting the pinned registers.
+
+### The game thread's host code: the two tables of 25 (the user: "Do all 50 in current batch please")
+
+From rc10b's console race (out/console_runs/batch3b, windows 12-28): the game thread 25.90 ms a frame, its game code
+20.89, host code about 4.9 (top 400 names): CaptureDelta 0.89, an unnamed 0.60, render_thread::Push 0.39, SetTexture
+0.34, malloc 0.28, PrefetchDeltaLines 0.20, QueueDraw 0.16, DeviceAt 0.15, the lock functions 0.17, the setters, the
+queue's helpers. ~1,100-1,300 draws a frame; a delta averaged 3.9 chunks and 8.5 constant groups; the render thread
+found 72 % of the groups the game wrote the same as those it had pushed.
+
+The switches: gpu/ssasr_host50.h / .cpp: ssasr_renut_host50 (on), ssasr_renut_host50_off (a list of numbers left as
+before), ssasr_renut_host50_verify, ssasr_renut_host50_census (the 10 s "[renut] ssasr_renut_host50 census" line),
+ssasr_renut_host50_mark_check (64). Each change is exact.
+
+- **#19** (the unnamed 0.60 ms): every sample outside the map resolves (addr2line on the ELF) to newlib's memcpy: the
+  delta's constant groups (a copy a run, its size known only at run time), its copy from the scratch into the capture,
+  the render thread's apply, the game's memcpy native above 128 bytes, the up-vertex copies.
+- **#2, #3, #43, #44, #45** (backend/queued.cpp MarkedDelta): the delta from the marks. The native setters mark each chunk
+  they write with a new value (d3d_native.h Touch, the compare-on-set; the drawing device's slot is a sink nobody else
+  read), and the game's own inline writes set the field's dirty tag (TagChunks). Only the tagged chunks are compared;
+  the marked ones are taken without a compare; a draw with nothing is a header alone. Every 64 deltas the rest are
+  compared too, and a change nothing marked turns the path off for the run (logged; ssasr_renut_host50_verify checks
+  every delta and counts): the PC race (out/pc_runs/h50_verify): the rebuilt device the same as the whole device
+  at every checked draw; 4 misses of chunk +0x4C0 in 22,000 deltas: ClearPending (the Begin*Vertices draws' whole
+  captures, a fifth of the PC race's draws) cleared the dirty tags without marking them; it marks them now. The
+  two console races: no miss. About 21 chunks compared a delta instead of 40.
+  #45 measured worse and is off by default (ssasr_renut_host50_off = "45"): 6.4-9.5 chunks taken without a compare
+  a delta against the 3.9 that changed (the game sets a state and sets it back between draws).
+  The first form cost more than the old compare on the console (CaptureDelta 1.07 + its prefetch 0.28 ms a frame
+  against 0.89 + 0.20): it decided fetch-or-tail and short-or-whole with branches at every chunk, compared each
+  before the next one's lines were asked for, and the vector's resize filled its growth with zeros a byte at a
+  time. The second (a constant table per touch bit, every line asked for first, branch-free result bits, the
+  vector grown only, no separate prefetch pass): 1.08 us a draw against the first's 1.41 and rc10b's 1.01.
+- **#5** (row 12, the constants): a dirty group the same as the chain's shadow is left out of the delta (the shadow now
+  follows the groups); the render thread's upload never sees it: the dirty groups a delta 8.2 -> 1.3 on the PC; on the console the
+  deltas 400-505 bytes against rc10b's 720-920 (groups 2.0-3.6 against 4.8-10.2), the render thread 14.70 ms a
+  frame against 16.43.
+- **#6**: the delta written into the capture at its size (no scratch and second copy); the groups 64 bytes at a time
+  (fixed-size copies, inline), on the render thread's side too.
+- **#4**: the prefetch of the lines the delta reads: the marked and tagged chunks' and the dirty groups', not all 40.
+- **#1**: a draw is a plain ring item (a function and its argument: render_thread QueuePrefetchedPlain), not a
+  std::function built, moved, called through its invoker and destroyed.
+- **#7, #42**: DeviceAt and the device's members always inline (DeviceAt was a call at every setter: 0.15 ms).
+- **#10, #11**: the hooked per-state setters call the state's function from the table at compile time
+  (SetRenderStateFixed / SetSamplerStateFixed), not SetRenderState's test and an indirect call.
+- **#13**: the chain's lock one atomic word (ChainMutex), not std::mutex's pthread and libnx layers at every draw.
+- **#15**: the two flushes' fast paths inline in QueueDraw (this device's counts).
+- **#17**: CaptureStackHeaders with its keys latched: no surface on the stack (the usual draw) captures nothing.
+- **#18**: -fno-threadsafe-statics for the game thread's per-draw files (their statics audited: key values, log counts,
+  constant-initialised objects).
+- **#22**: NoteDrawer's last device a global (a thread_local is a call on the Switch).
+- **#23**: the gamma ramp's guest words compared with the last ones before the 3 x 1024 expansion (once a Swap).
+- **#28** (reworked: the memcpy sizes are not constants): tools/ssasr_native_reloads.py: 45 calls of the memcpy native in
+  the copies (16 a draw in the engine-constants native, 0.98 ms a frame) no longer load back, after the native, the
+  registers they stored just before it (only the fallback, which can change them, does).
+- **#31**: the waiting Begin*Vertices draws in a short vector, not an unordered_map (a node made and freed a draw).
+- **#35**: the per-draw functions [[gnu::hot]], the whole capture [[gnu::cold]].
+- **#41**: CMake SSASR_NO_AB: no in-run A/B in a performance build (renut_engine/gpu/ssasr_no_ab.h: its 96 tests fold).
+- **#50**: the census line: the setters' time a call and the calls that changed nothing, the draws' and CaptureDelta's
+  time, the deltas' marks, compares and groups: the PC race (times are the PC's): SetTexture 42-63 % of calls
+  changed nothing, the sampler states 91-97 %, SetStreamSource 1-3 %.
+- Already in the code: #9 (the lock-free binding table; its statics' guards went with #18), #20 (blur-nx's small-block
+  arena serves the allocations up to 512 bytes), #29 (a push wakes only a sleeping render thread), #37 (the pool's
+  captures taken 32 at a time), #47 (the pool's and the ring's write prefetches).
+- Not done, and why: #8, #12, #33, #49 (the setters store only a new value already; an early return needs the same
+  reads; their census counts the calls that changed nothing); #48 (the game's own inline code reads the fetch words, so
+  they must be current at every instruction); #16 (the record lookup cannot be skipped: a record at an address can be
+  replaced); #21 (a raw export already, sasrt-nx's C1); #24 (the hooks inlined into the copies is LTO's, at the end);
+  #26, #27 (sub_8246AC00 is the game's whole draw routine, 3,157 lines as a copy); #30 (publishing draws in batches
+  changes their order against the other threads' items); #34 (the bound shaders' read masks on the game thread cost a
+  lookup a draw, what they would save; the render thread pushes only the groups its shaders read); #36 (GNU ld has no
+  symbol ordering: PGO's -freorder-functions); #38 (the device list is refreshed every 50 ms already; a frame's cached
+  read would change when input is sampled); #39, #40 (0.005-0.01 ms); #46 (the render thread prefetches the capture's
+  lines it reads, sasrt-nx C8).
+
+### Batch 4 on the console (Seaside Hill, normal clocks, the 200 s drive; out/console_runs/batch4c, batch4d)
+
+| | rc10b (batch 3) | batch 4 | batch 4b (the second MarkedDelta) |
+|---|---|---|---|
+| fps, the race's 19 windows from its start | 34.9 (28.7 ms) | **36.2 (27.6 ms)** | 34.6 (28.9 ms) |
+| draws a frame | 1,070 | 1,006 | 1,111 |
+| render thread | 16.43 ms | 14.70 | 15.97 |
+| GPU | 24.56 ms | 23.94 | 24.57 |
+| 1 % lows / longest frame | 21.0 fps / 276 ms | 22.8 / 96 | 22.2 / 103 |
+| game thread (the profile's windows) | 26.74 ms | 24.69 | 25.33 |
+| CaptureDelta and its prefetch, a draw | 1.01 us | 1.41 | 1.08 |
+
+The drives differ (batch 4b's had 10 % more draws a frame than batch 4's), so the whole-frame numbers move with the
+drive; a draw's cost is the fair measure for the capture. The race start (all eight cars, ~2,100 draws a frame) is the
+game thread's limit: 44 ms a frame, its per-draw work doubled (rc10b: 21.1 fps there too). The boot self-check: 44,582
+of 44,582 as expected once it takes REX_SSASR_SINGLE_LOOSE's fmadds form as the expected one (it had reported 200
+differences at every start since batch 3's relaxed floats).

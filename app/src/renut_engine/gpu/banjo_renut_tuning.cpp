@@ -12,6 +12,7 @@
 #include "renut_engine/gpu/render/textures.h"  // blur-nx (2026-11-17, audit #4/#5): ResolveRemakeReport
 #include "renut_engine/gpu/stage_census.h"  // blur-nx (2026-11-17, audit #17-#22, #30)
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
+#include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
 #include "renut_engine/perf/frame_stats.h"  // blur-nx (2026-11-13): #37's census
 #include "renut_engine/gpu/render/graphics_options.h"  // banjo-nx (2026-10-28): dynamic resolution's ranges
 #include "renut_engine/gpu/guest/command_buffers.h"  // banjo-nx (2026-10-26): TagsReport
@@ -983,8 +984,10 @@ void NotePipelineBuilt() {
 }
 
 // The A/B word (banjo_renut_ab); the header reads it inline.
+#if !defined(SSASR_NO_AB)  // ssasr-nx (2026-11-26, batch 4 #41): the header's constants then
 std::atomic<int> g_ab_off{0};
 int g_ab_off_plain = 0;  // banjo-nx (2026-11-20, batch #3): see the header
+#endif
 
 namespace {
 
@@ -1271,8 +1274,13 @@ int AbTargetLocked() {
 
 // Render thread: the part as the half says.
 void AbApply(int target, bool on) {
+#if !defined(SSASR_NO_AB)
   g_ab_off.store(on ? 0 : target, std::memory_order_relaxed);
   g_ab_off_plain = on ? 0 : target;  // banjo-nx (2026-11-20, batch #3)
+#else
+  (void)target;
+  (void)on;
+#endif
   // banjo-nx (2026-11-20): the GPU round's On() answers follow the half (before ApplyPlume, which asks them)
   if (sasrt::gpu_round::g_latched_ready.load(std::memory_order_acquire))
     sasrt::gpu_round::RefreshEffective();
@@ -1477,6 +1485,8 @@ void StatsGameFrame() {
     REXLOG_INFO("[renut] {}", st);
   if (const std::string hb = ::renut::gpu::host_batch::Report(since); !hb.empty())  // blur-nx (2026-11-18)
     REXLOG_INFO("[renut] {}", hb);
+  if (const std::string h50 = ::ssasr::host50::Report(since); !h50.empty())  // ssasr-nx (2026-11-26, batch 4)
+    REXLOG_INFO("[renut] {}", h50);
   if (const std::string rc = ::renut::gpu::ReplayRepeatCensusReport(); !rc.empty())  // banjo-nx (2026-10-26)
     REXLOG_INFO("[renut] {}", rc);
   if (const std::string pc = ::renut::gpu::PacketCensusReport(); !pc.empty())  // banjo-nx (2026-10-28)

@@ -19,6 +19,7 @@
  * a new one), so the game may record the next frame's while it replays.
  */
 #pragma once
+#include <atomic>
 
 #include <string>
 
@@ -68,6 +69,12 @@ std::string RecordLockReport();  // blur-nx (2026-11-17): NewOp's memo census an
 // Copies the data of the device's recorded Begin*Vertices draw, if any. Any
 // thread, with or without State().mutex.
 void FlushRecordedVertices(u32 device_va);
+// ssasr-nx (2026-11-26, batch 4 #15): FlushRecordedVertices' fast path inline: nothing of this device's waits
+// (blur_renut_flush_fast_local's count; the caller tests HookFastPathsOn).
+extern std::atomic<u32> *const g_recorded_pending_by_device;
+inline bool RecordedVerticesNoneFor(u32 device_va) {
+  return g_recorded_pending_by_device[(device_va * 2654435761u) >> 26].load(std::memory_order_acquire) == 0;
+}
 
 // D3DDevice_RunCommandBuffer on a device that is not recording: queues the
 // buffer's replay on it, with the device's state now (the constants the

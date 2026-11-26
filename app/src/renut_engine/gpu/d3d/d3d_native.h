@@ -136,8 +136,8 @@ inline std::atomic<uint64_t> g_touch_map[1u << kTouchMapBits] = {};
 constexpr u32 TouchMapIndex(u32 va) {
   return (va * 0x9E3779B1u) >> (32 - kTouchMapBits);
 }
-u32 TouchSlotSlow(u32 va);  // d3d_native_state.cpp
-inline u32 TouchSlotOf(u32 va) {
+[[gnu::noinline, gnu::cold]] u32 TouchSlotSlow(u32 va);  // d3d_native_state.cpp
+[[gnu::always_inline]] inline u32 TouchSlotOf(u32 va) {
   const uint64_t e = g_touch_map[TouchMapIndex(va)].load(std::memory_order_relaxed);
   if (u32(e >> 32) == va && e)
     return u32(e);
@@ -158,6 +158,7 @@ inline bool TakeTouches(u32 va, uint64_t *chunks) {
 
 // A guest D3D device's bytes, big-endian guest memory. banjo-nx (2026-10-26): 'slot' fills what was padding, so the
 // struct stays 16 bytes (two registers in an AArch64 call; a 24-byte one would go through memory).
+// ssasr-nx (2026-11-26, batch 4 #42): the members always inline (every setter is made of them).
 struct Device {
   u32 va = 0;
   u32 slot = 0;  // banjo-nx (2026-10-26, banjo_renut_tags): its g_touch slot
@@ -167,39 +168,39 @@ struct Device {
 
   // banjo-nx (2026-10-26, banjo_renut_tags): marks the chunks written. For a constant offset the bit is a constant (and
   // nothing for an offset outside the chunks). No test: a device without a slot marks its thread's sink.
-  void Touch(u32 offset) const { g_touch[slot].chunks |= TouchBit(offset); }
-  void TouchRange(u32 offset, u32 size) const { g_touch[slot].chunks |= TouchBits(offset, size); }
-  void TouchAll() const { g_touch[slot].chunks = ~uint64_t(0); }
+  [[gnu::always_inline]] void Touch(u32 offset) const { g_touch[slot].chunks |= TouchBit(offset); }
+  [[gnu::always_inline]] void TouchRange(u32 offset, u32 size) const { g_touch[slot].chunks |= TouchBits(offset, size); }
+  [[gnu::always_inline]] void TouchAll() const { g_touch[slot].chunks = ~uint64_t(0); }
   // banjo-nx (2026-10-26): before m_Pending words 2-4 are cleared other than by an op (TagChunks).
-  void TouchTags() const { g_touch[slot].chunks |= TagChunks(Q(2 * 8), Q(3 * 8), Q(4 * 8)); }
+  [[gnu::always_inline]] void TouchTags() const { g_touch[slot].chunks |= TagChunks(Q(2 * 8), Q(3 * 8), Q(4 * 8)); }
 
-  u32 W(u32 offset) const { return *reinterpret_cast<const be_u32 *>(bytes + offset); }
-  void SetW(u32 offset, u32 value) {
+  [[gnu::always_inline]] u32 W(u32 offset) const { return *reinterpret_cast<const be_u32 *>(bytes + offset); }
+  [[gnu::always_inline]] void SetW(u32 offset, u32 value) {
     be_u32 &word = *reinterpret_cast<be_u32 *>(bytes + offset);
     if (u32(word) == value && g_touch_compare)  // banjo-nx (2026-10-26): compare-on-set
       return;
     word = value;
     Touch(offset);
   }
-  u16 H(u32 offset) const { return *reinterpret_cast<const be_u16 *>(bytes + offset); }
-  void SetH(u32 offset, u16 value) {
+  [[gnu::always_inline]] u16 H(u32 offset) const { return *reinterpret_cast<const be_u16 *>(bytes + offset); }
+  [[gnu::always_inline]] void SetH(u32 offset, u16 value) {
     be_u16 &half = *reinterpret_cast<be_u16 *>(bytes + offset);
     if (u16(half) == value && g_touch_compare)
       return;
     half = value;
     Touch(offset);
   }
-  u8 B(u32 offset) const { return bytes[offset]; }
-  void SetB(u32 offset, u8 value) {
+  [[gnu::always_inline]] u8 B(u32 offset) const { return bytes[offset]; }
+  [[gnu::always_inline]] void SetB(u32 offset, u8 value) {
     if (bytes[offset] == value && g_touch_compare)
       return;
     bytes[offset] = value;
     Touch(offset);
   }
-  float F(u32 offset) const { return std::bit_cast<float>(W(offset)); }
-  void SetF(u32 offset, float value) { SetW(offset, std::bit_cast<u32>(value)); }
-  u64 Q(u32 offset) const { return *reinterpret_cast<const be_u64 *>(bytes + offset); }
-  void SetQ(u32 offset, u64 value) {
+  [[gnu::always_inline]] float F(u32 offset) const { return std::bit_cast<float>(W(offset)); }
+  [[gnu::always_inline]] void SetF(u32 offset, float value) { SetW(offset, std::bit_cast<u32>(value)); }
+  [[gnu::always_inline]] u64 Q(u32 offset) const { return *reinterpret_cast<const be_u64 *>(bytes + offset); }
+  [[gnu::always_inline]] void SetQ(u32 offset, u64 value) {
     be_u64 &quad = *reinterpret_cast<be_u64 *>(bytes + offset);
     if (u64(quad) == value && g_touch_compare)
       return;
@@ -209,9 +210,9 @@ struct Device {
   }
 
   // m_Pending[word] (D3DTAGCOLLECTION).
-  u64 Pending(u32 word) const { return Q(word * 8); }
-  void SetPending(u32 word, u64 value) { SetQ(word * 8, value); }
-  void Dirty(u32 word, u64 bits) {
+  [[gnu::always_inline]] u64 Pending(u32 word) const { return Q(word * 8); }
+  [[gnu::always_inline]] void SetPending(u32 word, u64 value) { SetQ(word * 8, value); }
+  [[gnu::always_inline]] void Dirty(u32 word, u64 bits) {
     if (word >= 2 && g_tags_apart && slot - 1 < kTouchSlots - 1)  // banjo-nx (2026-10-26): banjo_renut_tags_apart
       return;
     SetPending(word, Pending(word) | bits);
@@ -219,7 +220,9 @@ struct Device {
 };
 static_assert(sizeof(Device) == 16);
 
-inline Device DeviceAt(u32 va) {
+// ssasr-nx (2026-11-26, batch 4 #7): always inline (a call of its own at every setter in the console's profile, 0.15 ms
+// a frame); TouchSlotSlow, the first lookup of a device, stays out of line.
+[[gnu::always_inline]] inline Device DeviceAt(u32 va) {
   return Device{va, TouchSlotOf(va), GuestPtr<u8>(va)};
 }
 
@@ -352,6 +355,11 @@ u32 AddRefResource(u32 resource);
 // Device state (d3d_native_state.cpp).
 void SetRenderState(Device device, u32 state, u32 value);
 void SetSamplerState(Device device, u32 sampler, u32 state, u32 value);
+// ssasr-nx (2026-11-26, batch 4 #10, #11): the hooked states' setters with the state fixed (d3d_native_state.cpp).
+template <u32 State>
+void SetRenderStateFixed(Device device, u32 value);
+template <u32 State>
+void SetSamplerStateFixed(Device device, u32 sampler, u32 value);
 // The getters of N&B's state tables (field 0): the value as D3D reports it.
 u32 GetRenderState(Device device, u32 state);
 u32 GetSamplerState(Device device, u32 sampler, u32 state);

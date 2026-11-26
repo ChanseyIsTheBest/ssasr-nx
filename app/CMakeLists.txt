@@ -405,8 +405,10 @@ endif()
 #     prove single computed in float on inputs rounded to single (tools/ssasr_float_loose.py, REX_SSASR_SINGLE_LOOSE;
 #     fmadds and kin without the input test, rex/ppc/fma_single.h); the VMX estimates with one Newton step
 #     (REX_VMX_ESTIMATE_ONE_STEP: about 16 bits, the 360's own are about 12); the generated code and the copies with
-#     separate multiplies and adds fused (-ffp-contract=fast), without signed zeros (-fno-signed-zeros) and with
-#     divisions by a constant as multiplies (-freciprocal-math). The PC census ("[census] ssasr non-exact") counts the
+#     separate multiplies and adds fused (-ffp-contract=fast) and with divisions by a constant as multiplies
+#     (-freciprocal-math). (-fno-signed-zeros was in the set until batch 4's guard census: the copies built with it
+#     gave -0 where the originals give +0, or the reverse, in 67 functions of the PC race; a zero's sign reaches a
+#     division as an infinity of the other sign. Taken out.) The PC census ("[census] ssasr non-exact") counts the
 #     inputs that are not singles.
 #   - SSASR_NON_EXACT: changes that leave float results alone in practice (a NaN's sign, stack loads forwarded across
 #     stores not through r1; see below). The existing non-exact
@@ -418,12 +420,38 @@ if(SSASR_RELAXED_FLOATS)
     add_compile_definitions(REX_SSASR_SINGLE_LOOSE REX_VMX_ESTIMATE_ONE_STEP)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         if(TARGET renut_recomp)
-            target_compile_options(renut_recomp PRIVATE -ffp-contract=fast -fno-signed-zeros -freciprocal-math)
+            target_compile_options(renut_recomp PRIVATE -ffp-contract=fast -freciprocal-math)
         endif()
         set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
-                     -ffp-contract=fast -fno-signed-zeros -freciprocal-math)
+                     -ffp-contract=fast -freciprocal-math)
     endif()
     message(STATUS "ssasr: SSASR_RELAXED_FLOATS ON (float results may differ in their last bits)")
+endif()
+# ssasr-nx (2026-11-26, batch 4; the user: "implement all those censuses"): two census switches for verify builds, OFF.
+#   - SSASR_STALE_CENSUS: the frame elisions' stores write a poison word and every guest load counts the reads of it
+#     (tools/ssasr_stale_census.py; "[census] ssasr stale frame words"). A PC census build (REX_DIET_CENSUS_ON).
+#   - SSASR_GUARD_RELAXED_FLAGS: SSASR_RELAXED_FLOATS's compiler flags on the copies only, so the guard (the copies
+#     against the exact generated originals) shows every difference the flags make. A guard build (PC, or the Switch's
+#     guard build for the fused multiply-adds: x86-64-v2 has none).
+option(SSASR_STALE_CENSUS "Census build: the frame elisions write a poison word, loads count reads of it" OFF)
+option(SSASR_GUARD_RELAXED_FLAGS "Guard build: the relaxed float flags on the copies only" OFF)
+# batch 4 row 11: the copies' redundancy census (cpu/banjo_hot_common.h MemoSite; "[census] ssasr memo"). PC only.
+option(SSASR_MEMO_CENSUS "Census build: count the copies' calls whose arguments repeat" OFF)
+if(SSASR_MEMO_CENSUS)
+    set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS REX_SSASR_MEMO_CENSUS)
+    message(STATUS "ssasr: SSASR_MEMO_CENSUS ON (a census build)")
+endif()
+if(SSASR_STALE_CENSUS)
+    if(TARGET renut_recomp)
+        target_compile_definitions(renut_recomp PRIVATE REX_SSASR_STALE_CENSUS)
+    endif()
+    set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS REX_SSASR_STALE_CENSUS)
+    message(STATUS "ssasr: SSASR_STALE_CENSUS ON (a census build)")
+endif()
+if(SSASR_GUARD_RELAXED_FLAGS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+                 -ffp-contract=fast -freciprocal-math)
+    message(STATUS "ssasr: SSASR_GUARD_RELAXED_FLAGS ON (the relaxed flags on the copies only)")
 endif()
 if(SSASR_NON_EXACT)
     # REX_SSASR_NAN_SIGN_FREE: a NaN may take either sign (the inverse array's native stores without its NaN test, and
@@ -433,8 +461,18 @@ if(SSASR_NON_EXACT)
     # (REX_SSASR_PURE_FLUSH, a denormal single through a float copy pair read as zero, is NOT in the set: the PC census
     # of 2026-11-26 counted 5,651 in the first minutes, and those pairs move any 4 bytes, integers included: a small
     # integer is a denormal single, which the flush would turn into 0.)
-    add_compile_definitions(REX_SSASR_NAN_SIGN_FREE REX_SSASR_FWD_LOOSE)
+    # REX_SSASR_LOOSE_BARRIERS (batch 4, row 24): no loop barrier in loops that write guest memory
+    # (tools/ssasr_loose_barriers.py; tools/find_self_loops.py checks the ELF for polls turned into spins).
+    add_compile_definitions(REX_SSASR_NAN_SIGN_FREE REX_SSASR_FWD_LOOSE REX_SSASR_LOOSE_BARRIERS)
     message(STATUS "ssasr: SSASR_NON_EXACT ON")
+endif()
+# ssasr-nx (2026-11-26, batch 4 #41; the user: "Do all 50 in current batch please"): no in-run A/B in this build
+# (renut_engine/gpu/ssasr_no_ab.h): the A/B word a constant 0, so every test of it folds away. Exact (the same as a run
+# with banjo_renut_ab off); banjo_renut_ab does nothing in such a build. OFF by default (the A/B stays a tool).
+option(SSASR_NO_AB "No in-run A/B: its tests compiled out (a performance build)" OFF)
+if(SSASR_NO_AB)
+    add_compile_definitions(SSASR_NO_AB)
+    message(STATUS "ssasr: SSASR_NO_AB ON (no in-run A/B)")
 endif()
 # sasrt-nx (2026-11-11, port 74; its machine-copy ideas 57, 47, 52 and 39): switches of the localized copies
 # (tools/localize_native.py), each ON as in sasrt-nx; OFF compiles the copies as before port 74. The copies' code

@@ -1353,3 +1353,33 @@ void Report() {
 
 // The hooks (tools/localize_native.py writes one BANJO_HOT_HOOK line per function of localized.txt).
 #include "hot/banjo_hot_list.inc"
+
+// ssasr-nx (2026-11-26, batch 4 row 11): the copies' redundancy census (cpu/banjo_hot_common.h MemoSite,
+// REX_SSASR_MEMO_CENSUS): the sites register on their first call; every report lists the 25 with the most calls whose
+// arguments repeat one of the copy's last eight sets.
+namespace banjo::hot {
+namespace {
+std::mutex g_memo_mutex;
+MemoSite* g_memo_sites = nullptr;
+}  // namespace
+void MemoRegister(MemoSite* site, uint32_t addr) {
+  std::lock_guard<std::mutex> lock(g_memo_mutex);
+  if (site->addr) return;
+  site->addr = addr;
+  site->link = g_memo_sites;
+  g_memo_sites = site;
+}
+void MemoReport() {
+  std::vector<MemoSite*> all;
+  {
+    std::lock_guard<std::mutex> lock(g_memo_mutex);
+    for (MemoSite* s = g_memo_sites; s; s = s->link) all.push_back(s);
+  }
+  if (all.empty()) return;
+  std::sort(all.begin(), all.end(), [](MemoSite* a, MemoSite* b) { return a->repeats.load() > b->repeats.load(); });
+  std::string line;
+  for (size_t i = 0; i < all.size() && i < 25; ++i)
+    line += fmt::format("{}sub_{:08X} {}/{}", i ? ", " : "", all[i]->addr, all[i]->repeats.load(), all[i]->calls.load());
+  REXLOG_INFO("[census] ssasr memo (cumulative; calls whose arguments repeat one of the last eight / calls): {}", line);
+}
+}  // namespace banjo::hot

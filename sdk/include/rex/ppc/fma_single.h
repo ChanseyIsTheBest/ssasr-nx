@@ -44,6 +44,8 @@ namespace rex::ppc {
     return double(std::fmaf(float(a), float(b), float(c)));
 #if defined(REX_NX_CENSUS_ON)
   REX_NX_CENSUS(41);
+  // batch 4: the relaxed form beside the exact one (rex/ppc/diet_ops.h RexLooseDiffCensus)
+  RexLooseDiffCensus(FmaddsDouble(a, b, c), double(std::fmaf(float(a), float(b), float(c))));
 #endif
 #endif
   return FmaddsDouble(a, b, c);
