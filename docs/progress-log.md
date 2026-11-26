@@ -131,3 +131,13 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   missed the cache. 00:17 rc3. 00:24 ssasr_depth_slice_direct (A/B 301), checked in Ryujinx (emu_slice1). 00:45 a
   long Ryujinx run through the Chao Cup for the other tracks' variants (emu_cup1). The console has been asleep since
   about 23:25 (sys-botbase and FTP do not answer): nothing measured on it yet.
+- 2026-11-26 08:10-10:55, machine copies for every profiled function and hand-written natives for every game function
+  at 0.9 ms or more (the user: "please give every profiled function a machine copy ... give every function 0.9ms or
+  over a hand writte native", then "I don't want to test on console until you finish the natives ... then test"):
+  699 more copies (1,012); the PC guard through the race (verify_race3: 226 M calls, 0 differences). Natives: the
+  reverb (tools/ssasr_reverb_native.py), this game's memcpy for the engine constants' sixteen calls a draw, the trail
+  vertex writer (tools/ssasr_trail_native.py, with its own self-check: no guard can repeat it). The guard found one
+  gap (a native's callees' registers, fixed in localize_native.py) and, on ARM, three copies writing a NaN with the
+  other sign (taken out). Checked on the PC (201.9 M calls, 0 differences; the reverb 25,531, memcpy 427,387, the trail
+  57,344 passes) and on ARM in Ryujinx (the reverb 18,746, memcpy 6,778, 0 differences). Commit ccc6ef48; rc8
+  (builds/2026-11-26_1053_rc8, NRO md5 eade0aff...). The console has not answered since: the race test waits for it.
