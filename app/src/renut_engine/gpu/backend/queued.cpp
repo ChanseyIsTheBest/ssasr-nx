@@ -2471,7 +2471,7 @@ std::string SnapshotDeltaReport() {
   // ssasr-nx (2026-11-26, batch 4 #15): the two flushes' fast paths inline (their counts of this device: blur-nx's
   // blur_renut_flush_fast_local form), not two calls and their statics' guards at every draw.
   if (!(h50::On(15) && HookFastPathsOn() && RecordedVerticesNoneFor(device_va) &&
-        DeferredOf(device_va).load(std::memory_order_acquire) == 0))
+        DeferredOf(device_va).load(std::memory_order_relaxed) == 0))  // (see FlushDeferredVertices)
     FlushDeferredVertices(device_va);
   RunReadyCallbacks();
   // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_snapshot_deltas): made and queued under the chain's lock.
@@ -2608,8 +2608,11 @@ void FlushDeferredVertices(u32 device_va) {
   // banjo-nx (2026-10-20, from sa2-nx): none waiting, no lock. blur-nx (2026-11-17, blur_renut_flush_fast_local): none of
   // this device's (the find below looks for nothing else).
   static const bool local = REXCVAR_GET(blur_renut_flush_fast_local);
-  if (HookFastPathsOn() && (local ? DeferredOf(device_va).load(std::memory_order_acquire) == 0
-                                  : g_deferred_count.load(std::memory_order_acquire) == 0))
+  // ssasr-nx (2026-11-27, the host follow-up): relaxed loads (were acquire: an LDAR at every hook, ~20 % of QueueDraw's
+  // console samples on its three): a count read as 0 skips, one read otherwise takes the locks below, which order the
+  // map; acquire never made the count fresher.
+  if (HookFastPathsOn() && (local ? DeferredOf(device_va).load(std::memory_order_relaxed) == 0
+                                  : g_deferred_count.load(std::memory_order_relaxed) == 0))
     return;
   // banjo-nx (2026-10-20, from futari-nx, banjo_renut_deferred_chain): a chain draw is queued under the chain's lock
   // (taken before the deferred map's, as QueueDeferredDraw takes them), so no draw of the chain is made or queued between.

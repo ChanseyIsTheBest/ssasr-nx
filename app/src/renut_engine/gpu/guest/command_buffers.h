@@ -75,7 +75,8 @@ void FlushRecordedVertices(u32 device_va);
 // (blur_renut_flush_fast_local's count; the caller tests HookFastPathsOn).
 extern std::atomic<u32> *const g_recorded_pending_by_device;
 inline bool RecordedVerticesNoneFor(u32 device_va) {
-  return g_recorded_pending_by_device[(device_va * 2654435761u) >> 26].load(std::memory_order_acquire) == 0;
+  // ssasr-nx (2026-11-27): relaxed (was acquire): nonzero goes on to FlushRecordedVertices and its lock.
+  return g_recorded_pending_by_device[(device_va * 2654435761u) >> 26].load(std::memory_order_relaxed) == 0;
 }
 
 // D3DDevice_RunCommandBuffer on a device that is not recording: queues the

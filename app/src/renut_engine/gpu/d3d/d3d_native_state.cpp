@@ -18,6 +18,8 @@
 #include <cstdint>
 #include <limits>
 
+#include <rex/logging.h>  // ssasr-nx (2026-11-27): the PC self-check of SsFilter's shortcut
+
 namespace renut::gpu::native {
 
 namespace {
@@ -593,13 +595,28 @@ void SsBorderColor(Device d, u32 s, u32 v) {  // 0x82636B90
 // MinFilter (21-22, flag at 11); the aniso filter (dword 3 bits 25-27) is set
 // while either is anisotropic.
 void SsFilter(Device d, u32 s, u32 v, bool mag) {  // 0x821FE308 / 0x821FE3D0
-  const u32 aniso = kAnisoFilter[d.B(kMaxAnisotropy + s) % kAnisoFilter.size()];
   const u32 anisotropic = v >> 2;
   const u32 dword4 = d.W(Fetch(s, 4));
   const u32 other = Extract(dword4, mag ? 11 : 10, 1);
   const u32 new4 = Insert(dword4, anisotropic, mag ? 10 : 11, 1);
   d.SetW(Fetch(s, 4), new4);
-  const u32 aniso_field = aniso & ~((other | anisotropic) - 1);
+  // ssasr-nx (2026-11-27, the host follow-up; the console's samples: 18.5 % of SsFilter on the table load after the
+  // device byte and its modulo): aniso & ~(m - 1) is 0 when neither filter is anisotropic (m == 0), so the byte and the
+  // table are read only when one is. The same value either way (the byte, at 0x2F44 + s, is not the fetch word the
+  // setter above writes).
+  const u32 m = other | anisotropic;
+  const u32 aniso_field = m ? kAnisoFilter[d.B(kMaxAnisotropy + s) % kAnisoFilter.size()] & ~(m - 1) : 0u;
+#if !defined(__SWITCH__)
+  {  // PC self-check: the original form's value
+    const u32 aniso = kAnisoFilter[d.B(kMaxAnisotropy + s) % kAnisoFilter.size()];
+    static bool said = false;
+    if ((aniso & ~(m - 1)) != aniso_field && !said) {
+      said = true;
+      REXLOG_ERROR("[d3d] SsFilter's shortcut differs: sampler {} value {} mag {}: {:#x} not {:#x}", s, v, mag,
+                   aniso_field, aniso & ~(m - 1));
+    }
+  }
+#endif
   u32 dword3 = d.W(Fetch(s, 3));
   if (mag) {
     const u32 bits = (aniso_field << 6) | anisotropic | v;
