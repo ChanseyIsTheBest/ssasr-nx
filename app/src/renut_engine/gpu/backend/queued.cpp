@@ -269,6 +269,21 @@ public:
   // banjo-nx (2026-10-20, from sa2-nx): 'chain_locked' when the caller holds g_delta.mutex (the chain's draws): its batch is a plain
   // list that lock guards. Thread-local lists cost a call a use here (this toolchain's TLS goes through
   // __aarch64_read_tp: 0.8 % of the render thread in the second console run).
+  // ssasr-nx (2026-11-28, the heavy scenes' host top 10): the capture the chain's next draw will take (the batch's
+  // last, its struct lines asked for when this draw took its own), its state buffer fetched for writing now, a whole
+  // draw of game code before StageChunks writes it. The console's samples: StageChunks' stores, and the push's first
+  // load after its store-release (which waits for them to drain: 35 % of QueuePrefetchedPlainPre), wait on these lines,
+  // last written by the submit worker and read by the render thread on other cores. Only a hint (prfm). Caller holds
+  // g_delta.mutex (chain_taken_ is under it).
+  void PrefetchNextStateForWrite(size_t bytes) {
+    if (chain_taken_.empty())
+      return;
+    const DrawCapture *next = chain_taken_.back();
+    const u8 *data = next->state.data();
+    const size_t n = std::min(bytes, next->state.capacity());
+    for (size_t off = 0; off < n; off += 64)
+      __builtin_prefetch(data + off, 1, 3);
+  }
   DrawCapture *Take(bool chain_locked = false) {
     if (CaptureBatchesOn() && chain_locked) {
       std::vector<DrawCapture *> &taken = chain_taken_;
@@ -1854,6 +1869,8 @@ bool StagingOn() {
   }
   capture->staged = true;
   capture->snapshot = SnapshotKind::Delta;
+  if (::ssasr::host50::On(::ssasr::host50::N(60)))  // ssasr-nx (2026-11-28): the next draw's buffer, for writing
+    g_capture_pool.PrefetchNextStateForWrite(1536);
 }
 
 // MarkedDelta's game-thread half: its masks worked out and cleared exactly as there, the bytes staged.
