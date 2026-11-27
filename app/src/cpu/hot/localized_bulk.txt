@@ -1111,3 +1111,12 @@
 824E0C08 1 console samples, 164 instructions, 4 direct callees (rc9 race)
 8255D060 1 console samples, 68 instructions, 3 direct callees (rc9 race)
 82531430 1 console samples, 172 instructions, 1 direct callees (rc9 race)
+# ssasr-nx (2026-11-27, loads batch L103 with M12): the game thread's hottest generated functions in no list (console
+# race loadsA, windows 8-26, ms a game frame), refused as copies until M12 because renut_config.toml's register arrays
+# named them (tools/localize_native.py Hooks).
+82644CF8 0.20 ms a frame (loadsA), 882 lines, 6 direct callees
+82576FF0 0.16 ms a frame (loadsA), 391 lines, 9 direct callees
+82466D20 0.08 ms a frame (loadsA), 1653 lines, 8 direct callees
+8245AB00 0.07 ms a frame (loadsA), 124 lines, 6 direct callees
+826278B0 0.06 ms a frame (loadsA), 464 lines, 6 direct callees
+8246CC88 0.06 ms a frame (loadsA), 205 lines, 13 direct callees

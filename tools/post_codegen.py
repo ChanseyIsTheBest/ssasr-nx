@@ -118,6 +118,8 @@ def main():
     run(tool('hot_layout.py'), '--gen', gen, '--restore')
     # sasrt-nx (2026-11-12, its idea 2; port 121): the forwarded stack-slot vector loads out too (put back below).
     run(tool('stack_forward.py'), '--gen', gen, '--restore')
+    # ssasr-nx (2026-11-27, loads batch, idea 4): the guest reloads forwarded across calls out too (put back below).
+    run(tool('call_reloads.py'), '--gen', gen, '--restore')
     # renut-ultimate (2026-11-16, port 144): the negated fused multiply-adds' macro out too (single_floats.py and
     # fma_single.py read the forms it wraps; put back below).
     run(tool('fnm_sign.py'), '--gen', gen, '--restore')
@@ -221,6 +223,13 @@ def main():
     # switch changes as helpers whose default is the generator's expression (#42: vmaxfp / vminfp as rex::ppc::VMaxFp /
     # VMinFp, sdk/include/rex/ppc/diet_ops.h). Before the copies, so they take the same forms.
     run(tool('near_exact.py'), '--gen', gen)
+    # ssasr-nx (2026-11-27, loads batch; the user's idea 4, "knowing what a call can write"): a guest reload after a call
+    # takes the value its block read or wrote before the call, when the callee's write summary (whole-program, exact)
+    # cannot reach that address (REX_CALL_FWD_<T>; REX_CALL_FWD_OFF: the loads; checked with REX_STACK_FWD_VERIFY in the
+    # hooked builds). Last before the liveness and the copies, so the copies take the same form. SSASR_CALL_RELOADS=0:
+    # not run.
+    if os.environ.get('SSASR_CALL_RELOADS', '1') != '0':
+        run(tool('call_reloads.py'), '--gen', gen)
     if not scratch:
         # sasrt-nx (2026-11-12, its calling-convention stages 1-1d; port 121): whole-program liveness with the vector
         # registers, right before the copies are made from this same text (localize_native.py checks the stamp):

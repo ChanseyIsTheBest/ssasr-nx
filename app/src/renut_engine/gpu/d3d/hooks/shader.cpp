@@ -14,6 +14,7 @@
  */
 #include <algorithm>
 #include <atomic>
+#include "renut_engine/gpu/backend/latched_switch.h"  // ssasr-nx (2026-11-27, loads batch L107)
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -569,8 +570,8 @@ constexpr u32 kBindingPtrs = 1u << 16;
 std::atomic<const RecordedBinding *> g_binding_ptrs[kBindingPtrs];
 
 bool BindingsLockFree() {
-  static const bool on = REXCVAR_GET(blur_renut_bindings_lockfree);
-  return on;
+  static std::atomic<int8_t> on{0};  // ssasr-nx (2026-11-27, loads batch L107)
+  return LatchedSwitch(on, [] { return bool(REXCVAR_GET(blur_renut_bindings_lockfree)); });
 }
 
 // Under g_bindings_mutex.
@@ -627,7 +628,8 @@ u32 InternBinding(u32 shader_va, const VertexDeclarationRecord &declaration, con
 }  // namespace
 
 u32 LastBindingOf(u32 shader_va) {
-  static const bool on = REXCVAR_GET(banjo_renut_recorded_binds);
+  static std::atomic<int8_t> on_latched{0};  // ssasr-nx (loads batch L107): its guard was 4 samples in loadsA
+  const bool on = LatchedSwitch(on_latched, [] { return bool(REXCVAR_GET(banjo_renut_recorded_binds)); });
   if (!on || !shader_va)
     return 0;
   // blur-nx (2026-11-17, blur_renut_bindings_lockfree): the table's answer, the map's as of the read.

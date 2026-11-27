@@ -39,12 +39,13 @@ EA = re.compile(r'^\s*ea = .*;$')
 SSTORE = re.compile(r'^(\s*)BANJO_HOT_STORE_D_U(32|64)\((l_r1|ll_r1)\.u32, (-?\d+), (\w+)\.(u32|u64)\);$')
 SLOAD = re.compile(r'^(\s*)(\w+)\.(u64) = REX_LOAD_D_U(32|64)\((l_r1|ll_r1)\.u32, (-?\d+)\);$')
 LABEL = re.compile(r'^(loc_\w+):$')
-CALLISH = re.compile(r'\(ctx, base(, s)?\)|REX_CALL_INDIRECT|REX_GUEST_CAS|__atomic|REX_FENCE|ppc_trap')
+# (ssasr-nx, loads batch M18: and a member's call that passes registers by reference, (ctx, base, s, l_r3, ...))
+CALLISH = re.compile(r'\(ctx, base(, s)?(, [\w.]+)*\)|REX_CALL_INDIRECT|REX_GUEST_CAS|__atomic|REX_FENCE|ppc_trap')
 STOREISH = re.compile(r'BANJO_HOT_STORE|REX_STORE|simde_mm_store_si128\(\(simde__m128i\*\)REX_RAW_ADDR|REX_STV|REX_DCBZ|'
                       r'REX_CHAIN_STORE|STACK_FWD|memset|memcpy')
 
 
-def body_of(fn):
+def body_of(fn, report=False):
     path = os.path.join(HOT, f'n_{fn}.h')
     lines = open(path, encoding='utf-8').read().split('\n')
     head = re.compile(r'(\[\[[\w:, ]+\]\] )?static void f_sub_' + fn +
@@ -54,7 +55,18 @@ def body_of(fn):
     # Only a call of this function's own native goes (there is none in the body: the hook wrappers make it). A
     # callee's native stays: its line IS the call (if (!...::n_X::Native(...)) { f_X(...); ... }); dropping it, as
     # the first version did, dropped the calls of memcpy and of the derived-matrix cache, and the guard found it.
-    return [l for l in lines[i + 1:j] if f'::banjo::hand::n_{fn}::' not in l], lines
+    body = [l for l in lines[i + 1:j] if f'::banjo::hand::n_{fn}::' not in l]
+    # ssasr-nx (2026-11-27, loads batch, M18): tools/localize_native.py keeps the calls a native makes (hand.txt calls=)
+    # in the context form; a member taking registers by reference (SSASR_MEMBER_REFS) here would be a call this script
+    # neither rewrites to C:: nor counts as a call (CALLISH: a stack load forwarded across it).
+    refs = [l.strip() for l in body if re.search(r'\bf_\w+\(ctx, base, s, ', l)]
+    if refs and not report:
+        sys.exit(f'ssasr_native_gen: the body of sub_{fn} calls a member by reference (not in hand.txt calls=?): '
+                 f'{refs[0][:120]}')
+    if refs:
+        print(f'(sub_{fn}: {len(refs)} member calls by reference: as a native its direct members would go in hand.txt '
+              f'calls=, which keeps them in the context form)')
+    return body, lines
 
 
 def writes_vector(line, v):
@@ -218,7 +230,7 @@ def main():
         fn, _, key = item.partition(':')
         fn = fn.upper().replace('SUB_', '')
         key = key or f'kNative_{fn}'
-        body, _ = body_of(fn)
+        body, _ = body_of(fn, a.report)
         new, counts, raws = rewrite(body, opaque)
         src_hash = hashlib.sha1('\n'.join(body).encode()).hexdigest()
         exact = written_back(body)

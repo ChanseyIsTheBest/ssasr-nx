@@ -1115,6 +1115,18 @@ extern "C" void RexGmLatencyTest(void (*emit)(const char*)) {
         Shuffle(grouped);
         const double f = ChaseNs(scattered.data(), scattered.size()), n = ChaseNs(grouped.data(), grouped.size());
         EmitPair(emit, "read-only data", f, n, scattered.size(), grouped.size());
+        // ssasr-nx (2026-11-27, loads batch L24): the data and bss after it (on blocks with ssasr_code_blocks_data)
+        MemoryInfo rw = {};
+        if (R_SUCCEEDED(svcQueryMemory(&rw, &page_info, ro.addr + ro.size)) && (rw.perm & Perm_Rw) == Perm_Rw &&
+            rw.size >= 64 * kPageSize) {
+            scattered.clear();
+            grouped.clear();
+            CodeAddresses(rw.addr, rw.size, false, scattered, grouped);
+            Shuffle(scattered);
+            Shuffle(grouped);
+            const double f2 = ChaseNs(scattered.data(), scattered.size()), n2 = ChaseNs(grouped.data(), grouped.size());
+            EmitPair(emit, "data and bss", f2, n2, scattered.size(), grouped.size());
+        }
     }
 }
 

@@ -67,6 +67,8 @@ volatile unsigned long long g_rex_r1_checked = 0;
 volatile unsigned long long g_rex_lr_write_checked = 0;
 // sasrt-nx (2026-11-12, its idea 2; port 121): tools/stack_forward.py's REX_STACK_FWD_VERIFY (the hooked builds).
 volatile unsigned long long g_rex_stack_fwd_checked = 0;
+// ssasr-nx (2026-11-27, loads batch, idea 4): tools/call_reloads.py's REX_CALL_FWD (checked with REX_STACK_FWD_VERIFY).
+volatile unsigned long long g_rex_call_fwd_checked = 0;
 // rex/ppc/diet_ops.h, REX_DIET_CENSUS_ON: executions of the any-mode float helpers in the game code (conversions,
 // compares, arithmetic, cold paths, float copy loads and stores).
 volatile unsigned long long g_rex_diet_census[6] = {};
@@ -214,6 +216,7 @@ std::atomic<uint64_t> g_flush_flow_mismatches{0};
 std::atomic<uint64_t> g_r1_mismatches{0};
 std::atomic<uint64_t> g_lr_write_mismatches{0};
 std::atomic<uint64_t> g_stack_fwd_mismatches{0};  // port 121
+std::atomic<uint64_t> g_call_fwd_mismatches{0};   // ssasr-nx (loads batch, idea 4)
 
 // One call site: (function address << 32) | ordinal. Up to four targets are told apart; the rest is "other".
 struct Site {
@@ -269,6 +272,17 @@ extern "C" void RexStackFwdMismatch(unsigned address) noexcept {
     REXLOG_ERROR("[enhancements] DIFFERENCE: stack forwarding: the vector load of the stack slot at {:08X} does not read "
                  "the four words its stores wrote (tools/stack_forward.py)",
                  address);
+  }
+}
+
+// ssasr-nx (2026-11-27, loads batch, idea 4): a guest reload after a call tools/call_reloads.py forwards read something
+// else for real (the callee's write summary, or the block's records, wrong).
+extern "C" void RexCallFwdMismatch(unsigned address, unsigned long long kept, unsigned long long loaded) noexcept {
+  ::me::native::VerifyDifference();
+  if (g_call_fwd_mismatches.fetch_add(1, std::memory_order_relaxed) < 16) {
+    REXLOG_ERROR("[enhancements] DIFFERENCE: call reload forwarding: the reload of {:08X} after a call reads {:X}, the "
+                 "value kept from before the call is {:X} (tools/call_reloads.py)",
+                 address, loaded, kept);
   }
 }
 
@@ -539,6 +553,15 @@ void CodegenChecksReport(int seconds) {
                   "0 differences", r1, lr);
     }
   }
+  if (const uint64_t cfwd = g_rex_call_fwd_checked) {  // ssasr-nx (loads batch, idea 4)
+    const uint64_t wrong = g_call_fwd_mismatches.load(std::memory_order_relaxed);
+    if (wrong)
+      REXLOG_ERROR("[enhancements] DIFFERENCE: generated-code self-checks (cumulative): call reload forwards {} of {} wrong",
+                   wrong, cfwd);
+    else
+      REXLOG_INFO("[verify] call reload forwards (tools/call_reloads.py) checked against the real load: {}; 0 differences",
+                  cfwd);
+  }
   if (const uint64_t fwd = g_rex_stack_fwd_checked) {  // sasrt-nx (2026-11-12, its idea 2; port 121)
     const uint64_t wrong = g_stack_fwd_mismatches.load(std::memory_order_relaxed);
     if (wrong)
@@ -609,10 +632,20 @@ void CodegenChecksReport(int seconds) {
 // console builds never reference these.
 extern "C" {
 volatile unsigned long long g_rex_stack_fwd_checked = 0;
+volatile unsigned long long g_rex_call_fwd_checked = 0;  // ssasr-nx (loads batch, idea 4)
 }
 
 namespace {
 std::atomic<uint64_t> g_stack_fwd_mismatches{0};
+std::atomic<uint64_t> g_call_fwd_mismatches{0};
+}
+
+extern "C" void RexCallFwdMismatch(unsigned address, unsigned long long kept, unsigned long long loaded) noexcept {
+  if (g_call_fwd_mismatches.fetch_add(1, std::memory_order_relaxed) < 16) {
+    REXLOG_ERROR("[enhancements] DIFFERENCE: call reload forwarding: the reload of {:08X} after a call reads {:X}, the "
+                 "value kept from before the call is {:X} (tools/call_reloads.py)",
+                 address, loaded, kept);
+  }
 }
 
 extern "C" void RexStackFwdMismatch(unsigned address) noexcept {

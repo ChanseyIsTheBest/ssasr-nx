@@ -342,6 +342,11 @@ REXCVAR_DEFINE_BOOL(banjo_code_blocks, true, "Banjo/Switch",
                     "The NRO's code and read-only data on 2 MB blocks (ui/switch_code_blocks.cpp, which reads this key "
                     "from the player's toml next to the NRO itself, because it runs before the cvars). false: on 4 KB "
                     "pages, as in version 1.0.0");
+// ssasr-nx (2026-11-27, loads batch L24; the user: "Definetely try and get the host code 2mb pages"): read the same way.
+REXCVAR_DEFINE_BOOL(ssasr_code_blocks_data, true, "Banjo/Switch",
+                    "With banjo_code_blocks: the NRO's data and bss (the host's globals, 35 MB) on a copy in line with "
+                    "2 MB blocks too, swapped with the code (ui/switch_code_blocks.cpp). false: the data where the loader "
+                    "left it, on 4 KB pages");
 
 bool RexWindowBlocksOn() { return REXCVAR_GET(banjo_window_blocks); }
 

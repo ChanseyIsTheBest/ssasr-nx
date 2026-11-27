@@ -4,6 +4,7 @@
 #include "renut_engine/gpu/backend/queued.h"
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
 #include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
+#include "renut_engine/gpu/backend/latched_switch.h"  // ssasr-nx (2026-11-27, loads batch L107)
 
 #include <algorithm>
 #include <array>
@@ -200,6 +201,12 @@ struct DrawCapture {
 // Each thread now keeps a few captures of its own and goes to the pool kBatch at a time.
 bool CaptureBatchesOn();
 bool SmallCapturesOn();
+// ssasr-nx (2026-11-27, loads batch M7): banjo_renut_snapshot_deltas_verify, latched at the start (init-only): with it
+// off no capture's 'verify' is ever assigned, so it is empty for the whole run and nothing reads, clears or counts it.
+// Batch A's L122 put 'verify' on the record's fifth line, which no prefetch fetches: CaptureDelta's verify.clear() on
+// every delta capture then missed (22 samples, 0.4 % of the game thread in loadsA, the function's most sampled
+// instruction), as did the render thread's empty() test and the give-back's capacity().
+bool DeltasVerifyOn();
 
 class CapturePool {
 public:
@@ -337,7 +344,7 @@ private:
 
   static u32 HeldBytes(const DrawCapture &c) {
     return u32(sizeof(DrawCapture) + c.state.capacity() + c.vertices.capacity() + c.indices.capacity() +
-               c.verify.capacity() + (c.narrow ? d3d::kDeviceSnapshotSize : 0));
+               (DeltasVerifyOn() ? c.verify.capacity() : 0) + (c.narrow ? d3d::kDeviceSnapshotSize : 0));  // M7
   }
   // Under mutex_; 'small': SmallCapturesOn().
   bool KeepLocked(DrawCapture *c, bool small) {
@@ -767,13 +774,15 @@ uint64_t &g_chain_id = g_render_chain.id, &g_chain_count = g_render_chain.count;
 uint64_t &g_chain_vs_dirty = g_render_chain.vs_dirty, &g_chain_ps_dirty = g_render_chain.ps_dirty;
 uint64_t &g_chain_seq = g_render_chain.seq;
 
+// ssasr-nx (2026-11-27, loads batch L107): latched without a guarded static (latched_switch.h), as bangaio-nx did for
+// the others below
 bool DeltasOn() {
-  static const bool on = REXCVAR_GET(banjo_renut_snapshot_deltas);
-  return on;
+  static std::atomic<int8_t> on{0};
+  return LatchedSwitch(on, [] { return bool(REXCVAR_GET(banjo_renut_snapshot_deltas)); });
 }
 bool ChainConstantsOn() {
-  static const bool on = DeltasOn() && REXCVAR_GET(banjo_renut_snapshot_deltas_constants);
-  return on;
+  static std::atomic<int8_t> on{0};
+  return LatchedSwitch(on, [] { return DeltasOn() && REXCVAR_GET(banjo_renut_snapshot_deltas_constants); });
 }
 // bangaio-nx (2026-10-29, ARM): these read the latched switches (banjo_renut_tuning.h, plain loads), not function
 // statics: each static's guard was a load-acquire at every draw on the game thread (the v4 console profile).
@@ -797,8 +806,8 @@ bool DeltaPrefetchOn() {  // bangaio-nx (2026-10-29, v6, A/B 74)
 }
 // banjo-nx (2026-10-20, from futari-nx): banjo_renut_deferred_chain.
 bool DeferredChainOn() {
-  static const bool on = REXCVAR_GET(banjo_renut_deferred_chain);
-  return on;
+  static std::atomic<int8_t> on{0};  // ssasr-nx (loads batch L107)
+  return LatchedSwitch(on, [] { return bool(REXCVAR_GET(banjo_renut_deferred_chain)); });
 }
 bool DeltasVerifyOn() {
   return banjo::renut_gpu::Latch().deltas_verify;  // bangaio-nx (2026-10-29): latched (with the deltas on)
@@ -881,7 +890,7 @@ const u8 *DeviceForDraw(const DrawCapture &capture) {
       });
     }
   }
-  if (!capture.verify.empty()) {
+  if (DeltasVerifyOn() && !capture.verify.empty()) {  // M7: the switch first (a latched flag), then the record's line
     g_delta_verified.fetch_add(1, std::memory_order_relaxed);
     // banjo-nx (from sa2-nx) (banjo_renut_snapshot_deltas_narrow): the bytes the render thread reads; with the narrow compare off, all.
     bool same;
@@ -1093,12 +1102,13 @@ void FlushHeldTwin() {
 
 // QueueDraw's capture (made under the chain's lock): true when it was taken (held, or queued with the held one).
 bool TakeTwinCapture(u32 device_va, const DrawCall &call, DrawCapture *capture) {
-  static const bool on = [] {
+  static std::atomic<int8_t> on_latched{0};  // ssasr-nx (loads batch L107): its guard was 6 samples in loadsA
+  const bool on = LatchedSwitch(on_latched, [] {
     const bool v = TileTwinMergeOn() && DeltasOn();
     if (v)
       render_thread::SetBeforePushHook2(&FlushHeldTwin);
     return v;
-  }();
+  });
   if (!on)
     return false;
   u32 tiles = 0;
@@ -1158,7 +1168,8 @@ bool TakeTwinCapture(u32 device_va, const DrawCall &call, DrawCapture *capture) 
   capture->state.assign(bytes, bytes + d3d::kDeviceSnapshotSize);
   capture->snapshot = SnapshotKind::Whole;  // banjo-nx (from sa2-nx)
   CaptureStackHeaders(bytes, capture->stack_headers);  // blur-nx (2026-11-10, port 76; its key 215)
-  capture->verify.clear();
+  if (DeltasVerifyOn())  // M7: off, never assigned this run
+    capture->verify.clear();
   capture->call = call;
   capture->call.up_vertices = nullptr;
   capture->call.up_indices = nullptr;
@@ -1295,7 +1306,8 @@ DrawCapture *CaptureDeferred(u32 device_va, const DrawCall &call) {
   capture->narrowed = true;
   capture->snapshot = SnapshotKind::Whole;
   CaptureStackHeaders(bytes, capture->stack_headers);  // blur-nx (2026-11-10, port 76; its key 215)
-  capture->verify.clear();
+  if (DeltasVerifyOn())  // M7: off, never assigned this run
+    capture->verify.clear();
   capture->call = call;
   capture->call.up_vertices = nullptr;
   capture->call.up_indices = nullptr;
@@ -1440,6 +1452,16 @@ static_assert(std::popcount(kTouchBit.short_bits & kReadTouchBits) <= 1);
 
 // The dirty groups of one stage (bit 63 - group) whose bytes differ from the shadow's.
 inline uint64_t ChangedGroups(uint64_t dirty, const u8 *bytes, const u8 *shadow, u32 base, bool neon) {
+  // ssasr-nx (2026-11-27, loads batch M8): every line asked for first, then the compares (DifferingChunks' way): the
+  // two compare loops (vertex and pixel constants) were 42 samples on their loads in loadsA, 0.8 % of the game thread,
+  // ~12.5 dirty groups a delta, two lines each, each load waited for before the next group's address was worked out.
+  if (dirty & (dirty - 1)) {
+    for (uint64_t m = dirty; m; m &= m - 1) {
+      const u32 at = base + (63 - u32(std::countr_zero(m))) * kDeltaUnitBytes;
+      __builtin_prefetch(bytes + at);
+      __builtin_prefetch(shadow + at);
+    }
+  }
   uint64_t changed = 0;
   for (uint64_t m = dirty; m; m &= m - 1) {
     const u32 bit = u32(std::countr_zero(m));
@@ -1662,8 +1684,7 @@ inline uint64_t ChangedGroups(uint64_t dirty, const u8 *bytes, const u8 *shadow,
   }
   if (DeltasVerifyOn())
     capture->verify.assign(bytes, bytes + d3d::kDeviceSnapshotSize);
-  else
-    capture->verify.clear();
+  // (off: never assigned this run, nothing to clear: M7)
   return capture;
 }
 
