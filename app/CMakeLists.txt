@@ -246,6 +246,9 @@ set(RENUT_SOURCES
     # katamari-nx: the native copies of hot game functions (banjo_hot_guest.cpp and its shards), from this game's PC
     # profile (docs/katamari-notes.md, "Hot functions"): src/cpu/hot/localized.txt and hand.txt.
     src/cpu/banjo_hot_guest.cpp
+    # ssasr-nx (2026-11-27, the race-start crash): the functions config/renut_hooks.toml's mid-asm hooks call
+    # (src/title_midasm_hooks.h, which the generated code's pch includes).
+    src/cpu/title_midasm_hooks.cpp
     src/cpu/banjo_hot_shard_0.cpp
     src/cpu/banjo_hot_shard_1.cpp
     src/cpu/banjo_hot_shard_2.cpp
@@ -342,6 +345,10 @@ foreach(_banjo_target renut renut_recomp)
         target_compile_options(${_banjo_target} PRIVATE -ffp-contract=off -fno-strict-aliasing)
     endif()
 endforeach()
+# ssasr-nx (2026-11-27): the generated code finds src/title_midasm_hooks.h (its pch includes it when it is there).
+if(TARGET renut_recomp)
+    target_include_directories(renut_recomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
 
 # banjo-nx (masseffect-nx ships these, futari-nx measured them): the generated game code without errno bookkeeping in
 # math functions (sqrt and friends become one instruction instead of a possible libm call) and without assuming a

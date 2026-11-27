@@ -219,6 +219,27 @@ MEMBER_REFS_WHY = {}  # member places (a member in each header it is in) by why 
 # the natives' own guest calls (hand.txt calls=: a native calls them through ctx, C::sub_X(ctx, base, s)).
 # SSASR_MEMBER_REFS_HAND=0: those headers as M17 left them (no member by reference).
 MEMBER_REFS_HAND = os.environ.get('SSASR_MEMBER_REFS_HAND', '1') == '1'
+# ssasr-nx (2026-11-27, loads batch M19): and the direct members of the natives tools/ssasr_native_gen.py makes from their
+# copies (app/src/cpu/hot/ssasr_natives.txt): their bodies are the copy's, so they call such a member as the copy does,
+# by reference (C::sub_X(ctx, base, s, l_r3, ...); the Calls struct forwards the references). The hand-written natives'
+# guest calls keep the context form. SSASR_MEMBER_REFS_NATIVES=0: as M18.
+MEMBER_REFS_NATIVES = os.environ.get('SSASR_MEMBER_REFS_NATIVES', '1') == '1'
+
+
+def generated_natives():
+    """The functions whose native tools/ssasr_native_gen.py makes from the copy (ssasr_natives.txt), as sub_XXXXXXXX."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'app', 'src', 'cpu', 'hot',
+                        'ssasr_natives.txt')
+    out = set()
+    if os.path.isfile(path):
+        for line in open(path, encoding='utf-8', errors='replace'):
+            t = line.split('#')[0].split()
+            if t and re.fullmatch(r'[0-9A-Fa-f]{8}', t[0]):
+                out.add('sub_' + t[0].upper())
+    return out
+
+
+GENERATED_NATIVES = generated_natives()
 PROMOTED_SITE = re.compile(r'^\tif \(REX_PROMOTED_IS\(')
 
 REG = re.compile(r'\bctx\.(r\d+|f\d+|v\d+|cr\d|ctr|xer|reserved)\b')
@@ -663,7 +684,7 @@ def native_call(entry):
     return '::banjo::hand::n_%s::Native' % entry['id']
 
 
-def calls_struct(entry, member_set, externs, hand):
+def calls_struct(entry, member_set, externs, hand, refs=()):
     """blur-nx (2026-11-16, the 15 ms batch): the guest calls of a hand-written native (hand.txt calls=), for one copy
     header. A native that calls guest functions gets this struct as its template argument C and calls C::sub_X(ctx,
     base, s) with the callee's arguments in ctx, as the guest code would; then `if (s.Stopped()) return true;`.
@@ -675,6 +696,13 @@ def calls_struct(entry, member_set, externs, hand):
     original allocates, so the callees' frames land where they would."""
     lines = ['struct Calls_%s {' % entry['id']]
     for c in entry['calls']:
+        if c in member_set and c in refs and c not in hand:
+            # ssasr-nx (2026-11-27, loads batch M19): a member taking its registers by reference: the native's body (its
+            # copy's) passes them, the struct hands them on.
+            lines.append('  template <class S, class... R>')
+            lines.append('  [[gnu::always_inline]] static inline void %s(PPCContext& __restrict ctx, uint8_t* base, '
+                         'S& s, R&... r) { f_%s(ctx, base, s, r...); }' % (c, c))
+            continue
         lines.append('  template <class S>')
         if c in member_set and c in hand:
             # A callee with a native of its own (the node loop's child mixers: itself): the native first, as at the
@@ -1530,7 +1558,9 @@ def localize(index, hooks, reach, root, what, opts, out_dir, quiet=False, hand=N
     # form a native's body (C::sub_X(ctx, base, s)) and its Calls struct know; every other member of it may take
     # references: the natives never call them (their calls are inside members' bodies, which both the copy and the
     # native's callees run).
-    natives_calls = {c for m in members if m in hand for c in (hand[m].get('calls') or ())}
+    natives_calls = {c for m in members if m in hand
+                     if not (MEMBER_REFS_NATIVES and m in GENERATED_NATIVES)  # M19: theirs by reference too
+                     for c in (hand[m].get('calls') or ())}
     if MEMBER_REFS and (root not in hand or MEMBER_REFS_HAND):
         for mb in members[1:]:
             if mb in forced and mb not in hand and mb not in natives_calls:
@@ -1745,7 +1775,7 @@ def localize(index, hooks, reach, root, what, opts, out_dir, quiet=False, hand=N
     # blur-nx (2026-11-16): the guest calls of the natives that make any (hand.txt calls=), after the declarations.
     for m in hand_members:
         if hand[m].get('calls'):
-            declarations.extend([''] + calls_struct(hand[m], member_set, externs, hand))
+            declarations.extend([''] + calls_struct(hand[m], member_set, externs, hand, member_refs))
     hand_note = ('' if not hand_members else
                  '\n// Hand-written natives in front of their copies (app/src/cpu/hot/banjo_hand_natives.h): '
                  + ', '.join(hand_members) + '.\n// Registers the guard does not compare for this hook (they leave '

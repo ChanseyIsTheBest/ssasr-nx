@@ -1450,6 +1450,11 @@ void CaptureStackHeaders(const u8 *device, StackHeaderSet &out) {
       bool any = false;
       for (const u32 v : w)
         any |= StackVa(__builtin_bswap32(v));
+      if (::ssasr::host50::CensusOn()) [[unlikely]] {  // ssasr-nx (2026-11-27, the release census)
+        ::ssasr::host50::Add(::ssasr::host50::kStackChecks);
+        if (any)
+          ::ssasr::host50::Add(::ssasr::host50::kStackSurfaces);
+      }
       if (!any)
         return;
     }

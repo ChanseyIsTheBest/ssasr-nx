@@ -75,6 +75,8 @@ enum Count : uint32_t {
   kCaptureTicks,      // #50: CaptureDelta's time
   kPushes,            // #1 / #30: render-thread pushes
   kPlainPushes,       // #1: of them, plain function-pointer items
+  kStackChecks,       // ssasr-nx (2026-11-27, the release census): draws CaptureStackHeaders checked (Blur's fix)
+  kStackSurfaces,     // ... of them, a bound render target or depth surface on the stack (the case it is for)
   kCountCount
 };
 extern std::atomic<uint64_t> g_count[kCountCount];

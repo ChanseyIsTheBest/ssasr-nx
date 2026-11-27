@@ -56,16 +56,10 @@ def body_of(fn, report=False):
     # callee's native stays: its line IS the call (if (!...::n_X::Native(...)) { f_X(...); ... }); dropping it, as
     # the first version did, dropped the calls of memcpy and of the derived-matrix cache, and the guard found it.
     body = [l for l in lines[i + 1:j] if f'::banjo::hand::n_{fn}::' not in l]
-    # ssasr-nx (2026-11-27, loads batch, M18): tools/localize_native.py keeps the calls a native makes (hand.txt calls=)
-    # in the context form; a member taking registers by reference (SSASR_MEMBER_REFS) here would be a call this script
-    # neither rewrites to C:: nor counts as a call (CALLISH: a stack load forwarded across it).
-    refs = [l.strip() for l in body if re.search(r'\bf_\w+\(ctx, base, s, ', l)]
-    if refs and not report:
-        sys.exit(f'ssasr_native_gen: the body of sub_{fn} calls a member by reference (not in hand.txt calls=?): '
-                 f'{refs[0][:120]}')
-    if refs:
-        print(f'(sub_{fn}: {len(refs)} member calls by reference: as a native its direct members would go in hand.txt '
-              f'calls=, which keeps them in the context form)')
+    # ssasr-nx (2026-11-27, loads batch M19; M18 refused such a body): a member call by reference (M17's form) is a
+    # call like the others: the
+    # native calls it as C::sub_X(ctx, base, s, l_r3, ...) through its Calls struct (localize_native.py's calls_struct
+    # forwards the references), and CALLISH stops the rewrites at it (the member may write what it takes).
     return body, lines
 
 
@@ -169,7 +163,7 @@ def generate(fn, key, body, src_hash, counts, raws):
     w('')
     # with guest calls the native takes the copy's Calls struct (hand.txt calls=); without, localize_native.py calls
     # Native(ctx, base, s) alone
-    w('template <class C, class S>' if re.search(r'\bf_\w+\(ctx, base, s\)', '\n'.join(body)) else 'template <class S>')
+    w('template <class C, class S>' if re.search(r'\bf_\w+\(ctx, base, s[,)]', '\n'.join(body)) else 'template <class S>')
     w('[[gnu::noinline]] bool Native(PPCContext& __restrict ctx, uint8_t* base, [[maybe_unused]] S& s) {')
     w(f'  if (!On({key})) [[unlikely]] return false;')
     w(f'  s.Hand({key}, 1);')
@@ -183,7 +177,7 @@ def generate(fn, key, body, src_hash, counts, raws):
         line = line.replace('if (s.Open()) return;', 'if (s.Open()) return true;')
         line = re.sub(r'\breturn; \}', 'return true; }', line)
         line = re.sub(r'REX_CALL_INDIRECT_FUNC_AT\([^,()]+, [^,()]+, ', 'REX_CALL_INDIRECT_FUNC(', line)
-        line = re.sub(r'\bf_(\w+)\(ctx, base, s\)', r'C::\1(ctx, base, s)', line)
+        line = re.sub(r'\bf_(\w+)\(ctx, base, s((?:, [\w.]+)*)\)', r'C::\1(ctx, base, s\2)', line)  # (M19: and by reference)
         w(line)
     w('  return true;')
     w('}')
@@ -193,7 +187,7 @@ def generate(fn, key, body, src_hash, counts, raws):
 
 
 def callees(body):
-    return sorted(set(re.findall(r'\bf_(\w+)\(ctx, base, s\)', '\n'.join(body))))
+    return sorted(set(re.findall(r'\bf_(\w+)\(ctx, base, s(?:, [\w.]+)*\)', '\n'.join(body))))
 
 
 def written_back(body):

@@ -24,6 +24,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>  // ssasr-nx (the thread batch F1): LogSetterWrite
 #include <limits>
 
 #include <rex/types.h>
@@ -169,6 +170,42 @@ inline u32 g_chain_tags_apart_slot = ~0u;
 inline u32 g_chain_prefetch_slot = ~0u;
 inline const u8 *g_chain_shadow = nullptr;
 
+// ssasr-nx (2026-11-27, the thread batch F1, ssasr_setter_log): the drawing device's setter writes since its last draw,
+// for the submit worker (backend/queued.cpp): a chunk only the setters wrote (SetW / SetH / SetB / SetQ, each logged
+// with the bytes it left in the device) is rebuilt from the worker's shadow and these entries instead of read from the
+// device at the draw. Any other mark of a chunk (a plain Touch after a write of its own, TouchRange, TouchAll,
+// TouchTags) puts it in g_log_raw: copied from the device as before. g_log_slot: the drawing device's slot while it is
+// on (queued.cpp PlaceDeltaShadow), else ~0u: nothing logged, one compare a write.
+struct SetterLogEntry {
+  u16 offset = 0;
+  u8 size = 0;
+  u8 pad = 0;
+  u32 pad2 = 0;
+  u64 bytes = 0;  // the bytes written, in guest order (the device's)
+};
+constexpr u32 kSetterLogEntries = 256;
+struct SetterLog {
+  u32 count = 0;
+  bool overflow = false;  // more than kSetterLogEntries since the draw: every touched chunk is copied raw
+  SetterLogEntry entry[kSetterLogEntries];
+};
+inline u32 g_log_slot = ~0u;
+inline uint64_t g_log_raw = 0;
+inline SetterLog g_setter_log;
+[[gnu::always_inline]] inline void LogSetterWrite(u32 offset, u32 size, const void *guest_bytes) {
+  SetterLog &l = g_setter_log;
+  if (l.count < kSetterLogEntries) [[likely]] {
+    SetterLogEntry &e = l.entry[l.count++];
+    e.offset = u16(offset);
+    e.size = u8(size);
+    u64 b = 0;
+    std::memcpy(&b, guest_bytes, size);
+    e.bytes = b;
+  } else {
+    l.overflow = true;
+  }
+}
+
 // A guest D3D device's bytes, big-endian guest memory. banjo-nx (2026-10-26): 'slot' fills what was padding, so the
 // struct stays 16 bytes (two registers in an AArch64 call; a 24-byte one would go through memory).
 // ssasr-nx (2026-11-26, batch 4 #42): the members always inline (every setter is made of them).
@@ -185,11 +222,35 @@ struct Device {
     g_touch[slot].chunks |= TouchBit(offset);
     if (slot == g_chain_prefetch_slot)  // ssasr-nx (2026-11-27, batch 5 H31)
       __builtin_prefetch(g_chain_shadow + (offset & ~63u));
+    if (slot == g_log_slot) [[unlikely]]  // ssasr-nx (the thread batch F1): a write not logged: copied raw
+      g_log_raw |= TouchBit(offset);
   }
-  [[gnu::always_inline]] void TouchRange(u32 offset, u32 size) const { g_touch[slot].chunks |= TouchBits(offset, size); }
-  [[gnu::always_inline]] void TouchAll() const { g_touch[slot].chunks = ~uint64_t(0); }
+  // ssasr-nx (2026-11-27, the thread batch F1): a setter's write, logged (the Set* below).
+  [[gnu::always_inline]] void TouchLogged(u32 offset, u32 size) const {
+    const uint64_t bits = TouchBit(offset) | TouchBit(offset + size - 1);
+    g_touch[slot].chunks |= bits;
+    if (slot == g_chain_prefetch_slot)  // ssasr-nx (2026-11-27, batch 5 H31)
+      __builtin_prefetch(g_chain_shadow + (offset & ~63u));
+    if (slot == g_log_slot && bits) [[unlikely]]  // (outside the chunks, e.g. m_Pending: nothing the capture reads)
+      LogSetterWrite(offset, size, bytes + offset);
+  }
+  [[gnu::always_inline]] void TouchRange(u32 offset, u32 size) const {
+    g_touch[slot].chunks |= TouchBits(offset, size);
+    if (slot == g_log_slot) [[unlikely]]  // (F1)
+      g_log_raw |= TouchBits(offset, size);
+  }
+  [[gnu::always_inline]] void TouchAll() const {
+    g_touch[slot].chunks = ~uint64_t(0);
+    if (slot == g_log_slot) [[unlikely]]  // (F1)
+      g_log_raw = ~uint64_t(0);
+  }
   // banjo-nx (2026-10-26): before m_Pending words 2-4 are cleared other than by an op (TagChunks).
-  [[gnu::always_inline]] void TouchTags() const { g_touch[slot].chunks |= TagChunks(Q(2 * 8), Q(3 * 8), Q(4 * 8)); }
+  [[gnu::always_inline]] void TouchTags() const {
+    const uint64_t bits = TagChunks(Q(2 * 8), Q(3 * 8), Q(4 * 8));
+    g_touch[slot].chunks |= bits;
+    if (slot == g_log_slot) [[unlikely]]  // (F1)
+      g_log_raw |= bits;
+  }
 
   [[gnu::always_inline]] u32 W(u32 offset) const { return *reinterpret_cast<const be_u32 *>(bytes + offset); }
   [[gnu::always_inline]] void SetW(u32 offset, u32 value) {
@@ -197,7 +258,7 @@ struct Device {
     if (u32(word) == value && g_touch_compare)  // banjo-nx (2026-10-26): compare-on-set
       return;
     word = value;
-    Touch(offset);
+    TouchLogged(offset, 4);  // ssasr-nx (the thread batch F1): Touch, and the write logged
   }
   [[gnu::always_inline]] u16 H(u32 offset) const { return *reinterpret_cast<const be_u16 *>(bytes + offset); }
   [[gnu::always_inline]] void SetH(u32 offset, u16 value) {
@@ -205,14 +266,14 @@ struct Device {
     if (u16(half) == value && g_touch_compare)
       return;
     half = value;
-    Touch(offset);
+    TouchLogged(offset, 2);
   }
   [[gnu::always_inline]] u8 B(u32 offset) const { return bytes[offset]; }
   [[gnu::always_inline]] void SetB(u32 offset, u8 value) {
     if (bytes[offset] == value && g_touch_compare)
       return;
     bytes[offset] = value;
-    Touch(offset);
+    TouchLogged(offset, 1);
   }
   [[gnu::always_inline]] float F(u32 offset) const { return std::bit_cast<float>(W(offset)); }
   [[gnu::always_inline]] void SetF(u32 offset, float value) { SetW(offset, std::bit_cast<u32>(value)); }
@@ -222,8 +283,7 @@ struct Device {
     if (u64(quad) == value && g_touch_compare)
       return;
     quad = value;
-    Touch(offset);
-    Touch(offset + 7);  // a 4-aligned offset may end in the next chunk
+    TouchLogged(offset, 8);  // (both chunks: a 4-aligned offset may end in the next chunk)
   }
 
   // m_Pending[word] (D3DTAGCOLLECTION).

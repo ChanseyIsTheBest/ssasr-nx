@@ -198,7 +198,8 @@ std::string Report(double seconds) {
       "{:.2f} constant groups dirty a delta, {:.1f} % the same as the shadow (left out); #6 {:.0f} bytes a delta; "
       "#50 setters {:.0f} calls ({:.2f} ms): SetTexture {:.0f} ({:.0f} ns each, {:.1f} % changed nothing), sampler "
       "states {:.0f} ({:.0f} ns, {:.1f} % nothing), render states {:.0f} ({:.0f} ns), streams {:.0f} ({:.0f} ns, "
-      "{:.1f} % nothing); draws {:.0f} ({:.0f} ns each, CaptureDelta {:.0f} ns); pushes {:.0f} ({:.1f} % plain, #1)",
+      "{:.1f} % nothing); draws {:.0f} ({:.0f} ns each, CaptureDelta {:.0f} ns); pushes {:.0f} ({:.1f} % plain, #1); "
+      "stack surfaces bound at {} of {} draws checked (Blur's blur_renut_stack_surface_headers)",
       per_s(c[kDeltas]), avg(c[kChunksMarked], c[kDeltas]), avg(c[kChunksCompared], c[kDeltas]),
       avg(c[kChunksTaken], c[kDeltas]), avg(c[kChunksTakenBlind], c[kDeltas]), per_s(c[kMarkChecks]),
       c[kMarkMisses], g_marks_failed.load(std::memory_order_relaxed) ? " (the marked compare is off)" : "",
@@ -210,7 +211,8 @@ std::string Report(double seconds) {
       ns_each(c[kSamplerTicks], c[kSamplerCalls]), pct(c[kSamplerSame], c[kSamplerCalls]), per_s(c[kStateCalls]),
       ns_each(c[kStateTicks], c[kStateCalls]), per_s(c[kStreamCalls]), ns_each(c[kStreamTicks], c[kStreamCalls]),
       pct(c[kStreamSame], c[kStreamCalls]), per_s(c[kDrawCalls]), ns_each(c[kDrawTicks], c[kDrawCalls]),
-      ns_each(c[kCaptureTicks], c[kDrawCalls]), per_s(c[kPushes]), pct(c[kPlainPushes], c[kPushes])) +
+      ns_each(c[kCaptureTicks], c[kDrawCalls]), per_s(c[kPushes]), pct(c[kPlainPushes], c[kPushes]),
+      c[kStackSurfaces], c[kStackChecks]) +
          TagReport()
 #if defined(__SWITCH__)
          + ssasr_alloc_census::Report(seconds)

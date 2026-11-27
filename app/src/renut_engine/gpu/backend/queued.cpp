@@ -163,6 +163,10 @@ struct DrawCapture {
   // blur-nx (2026-11-13, #13, banjo_renut_deferred_narrow): 'narrowed' says the draw reads 'narrow' (below) instead of
   // 'state' (cleared when the capture is taken from the pool again: L93).
   bool narrowed = false;
+  // ssasr-nx (2026-11-27, the thread batch T1, ssasr_submit_worker): 'state' is staged (the marked chunks raw, or a
+  // rebase's device whose shadow copy is still to be made): the submit worker finishes it (FinishStagedCapture) before
+  // the render thread sees it, and clears it. In the padding after 'narrowed', on the line the draw writes anyway.
+  bool staged = false;
   std::vector<u8> vertices, indices;
   // blur-nx (2026-11-10, port 76; its key 215: blur_renut_stack_surface_headers): the headers of the stack surfaces bound
   // as targets when this draw, clear or resolve was captured (render/surfaces.h); count 0 nearly always.
@@ -189,6 +193,8 @@ struct DrawCapture {
   // blur-nx (2026-11-13, #13's fix): the cache entries whose registers a narrowed capture holds (NarrowCheckLocked).
   const ShaderCacheEntry *narrow_vs = nullptr;
   const ShaderCacheEntry *narrow_ps = nullptr;
+  // ssasr-nx (2026-11-27, the thread batch T1): a staged rebase's device (the shadow's place: FinishStagedCapture).
+  u32 staged_va = 0;
 };
 
 // banjo-nx (banjo_renut_capture_pool): a draw's capture comes from a pool and goes back to it once the render thread
@@ -826,9 +832,16 @@ void ClearPending(d3d::Device *device, u32 device_va) {
   // ssasr-nx (2026-11-26, batch 4 #2, the PC verify race's 4 misses of chunk +0x4C0): the dirty tags it clears stay
   // marked in the device's slot, so the chain's next delta (MarkedDelta) still compares what they stood for: the
   // Begin*Vertices draws' whole captures (a fifth of the race's draws on the PC) came between two of the chain's.
-  if (::ssasr::host50::On(2) && device_va)
-    native::g_touch[native::TouchSlotOf(device_va)].chunks |=
+  // ssasr-nx (2026-11-27, the thread batch F1's fix: the PC guard race's chunk +0x5C0): the chunks those tags stand for
+  // were written by the game's own code, which the setter log never sees: copied raw at the chain's next delta.
+  if (::ssasr::host50::On(2) && device_va) {
+    const u32 slot = native::TouchSlotOf(device_va);
+    const uint64_t bits =
         native::TagChunks(uint64_t(device->m_Pending[2]), uint64_t(device->m_Pending[3]), uint64_t(device->m_Pending[4]));
+    native::g_touch[slot].chunks |= bits;
+    if (slot == native::g_log_slot) [[unlikely]]
+      native::g_log_raw |= bits;
+  }
   for (auto &mask : device->m_Pending)
     mask = 0;
 }
@@ -973,7 +986,16 @@ void NarrowCheckLocked(const DrawCapture &capture, const u8 *device) {
   g_capture_pool.Give(capture, true);
 }
 
+void FinishStagedCapture(void *arg);  // ssasr-nx (2026-11-27, the thread batch T1): below, with CaptureDelta
+bool StagingOn();                    // (the same)
+
 [[gnu::hot]] void QueueCapture(DrawCapture *capture) {
+  // ssasr-nx (2026-11-27, the thread batch T1): a staged capture is finished on the submit worker first.
+  if (capture->staged) {
+    render_thread::QueuePrefetchedPlainPre(capture, capture->state.data(), &RunCaptureItem, capture,
+                                           &FinishStagedCapture);
+    return;
+  }
   // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_prefetch_next): the capture and its device bytes, written on the game thread's core,
   // are fetched into the render thread's cache while it does the item before this one.
   render_thread::QueuePrefetchedPlain(capture, capture->narrowed ? capture->narrow.get() : capture->state.data(),
@@ -984,6 +1006,11 @@ void NarrowCheckLocked(const DrawCapture &capture, const u8 *device) {
 // written by the render thread in Give, is not read (the console's 4d and 5B profiles: 28 and 32 samples on that load,
 // 0.66 % of the game thread).
 [[gnu::hot]] void QueueWholeOrDelta(DrawCapture *capture) {
+  if (capture->staged) {  // ssasr-nx (2026-11-27, the thread batch T1)
+    render_thread::QueuePrefetchedPlainPre(capture, capture->state.data(), &RunCaptureItem, capture,
+                                           &FinishStagedCapture);
+    return;
+  }
   render_thread::QueuePrefetchedPlain(capture, capture->state.data(), &RunCaptureItem, capture);
 }
 
@@ -1104,12 +1131,19 @@ void FlushHeldTwin() {
 bool TakeTwinCapture(u32 device_va, const DrawCall &call, DrawCapture *capture) {
   static std::atomic<int8_t> on_latched{0};  // ssasr-nx (loads batch L107): its guard was 6 samples in loadsA
   const bool on = LatchedSwitch(on_latched, [] {
-    const bool v = TileTwinMergeOn() && DeltasOn();
+    // ssasr-nx (2026-11-27, the thread batch T9): with staging no capture is held (below), so the hook is not set
+    // (FlushHeldTwin ran before every push of the race: 0.02 ms a frame on the game thread).
+    const bool v = TileTwinMergeOn() && DeltasOn() && !StagingOn();
     if (v)
       render_thread::SetBeforePushHook2(&FlushHeldTwin);
     return v;
   });
   if (!on)
+    return false;
+  // ssasr-nx (2026-11-27, the thread batch T1): a staged capture is not held (the pair's item has no finish on the
+  // submit worker); it goes as an unpaired draw, the way a draw no twin follows goes. (No draw of this race is ever
+  // held: batch 5's H44; with staging on, none is.)
+  if (capture->staged)
     return false;
   u32 tiles = 0;
   // A/B 204 (banjo-nx's 320, numbered below 256 here: port 188; banjo_renut_ab_target): the off half holds nothing (a draw held when it starts goes alone).
@@ -1378,7 +1412,14 @@ void TakeDeltaMarks(u32 device_va) {
 // ssasr-nx (2026-11-27, batch 5): at a rebase (the shadow is about to be the whole device again): H32 the shadow's
 // place (see DeltaChain::shadow; the device's L1 set of each line known from its host address), and the drawing
 // device's slot for H2/H3 (the setters' tags kept out of it) and H31 (a new mark asks for its shadow line).
-void PlaceDeltaShadow(u32 device_va, const u8 *bytes) {
+// ssasr-nx (2026-11-27, the thread batch F1): a rebuilt chunk that differed from the device at a sparse check (a setter
+// write the log missed): the log is off for the rest of the run (as a missed mark turns the marks off).
+std::atomic<bool> g_setter_log_failed{false};
+std::atomic<uint64_t> g_log_chunks{0}, g_log_entries{0}, g_log_overflows{0};
+
+// ssasr-nx (2026-11-27, the thread batch T1): the shadow's place alone (the submit worker's part when it owns the
+// shadow: FinishStagedCapture's rebase).
+void PlaceShadowBuffer(const u8 *bytes) {
   namespace h50 = ::ssasr::host50;
   DeltaChain &c = g_delta;
   if (h50::On(h50::H(32))) {
@@ -1397,11 +1438,28 @@ void PlaceDeltaShadow(u32 device_va, const u8 *bytes) {
       c.shadow = placed;
     }
   }
+}
+// 'staged' (the thread batch T1: the submit worker owns the shadow): the setters' slots only; no setter asks for a
+// shadow line (H31's prefetch: the worker's lines, on another core), and the place is the worker's to set.
+void PlaceDeltaShadow(u32 device_va, const u8 *bytes, bool staged = false) {
+  namespace h50 = ::ssasr::host50;
+  DeltaChain &c = g_delta;
+  if (!staged)
+    PlaceShadowBuffer(bytes);
   const bool marked = MarkedDeltasOn(device_va);
   const u32 slot = native::TouchSlotOf(device_va);
   native::g_chain_tags_apart_slot = marked && h50::On(h50::H(3)) ? slot : ~0u;
-  native::g_chain_shadow = c.shadow;
-  native::g_chain_prefetch_slot = marked && h50::On(h50::H(31)) ? slot : ~0u;
+  native::g_chain_shadow = staged ? nullptr : c.shadow;
+  native::g_chain_prefetch_slot = !staged && marked && h50::On(h50::H(31)) ? slot : ~0u;
+  // ssasr-nx (2026-11-27, the thread batch F1): the setter log follows the drawing device from its rebase (the shadow
+  // is the whole device again: nothing before matters).
+  native::g_log_slot = staged && marked && render_thread::SetterLogOn() &&
+                               !g_setter_log_failed.load(std::memory_order_relaxed)
+                           ? slot
+                           : ~0u;
+  native::g_setter_log.count = 0;
+  native::g_setter_log.overflow = false;
+  native::g_log_raw = 0;
 }
 // ssasr-nx (2026-11-26, batch 4, after the console race of 22:50): each touch bit's chunk at compile time (its device
 // offset, its delta index, and which one is the short tail chunk). The first form decided fetch-or-tail and short-or-
@@ -1581,6 +1639,473 @@ inline uint64_t ChangedGroups(uint64_t dirty, const u8 *bytes, const u8 *shadow,
   }
 }
 
+// ---------------------------------------------------------------------------
+// ssasr-nx (2026-11-27, the thread batch T1 / T3 / T21 / T22; out/thread_plan.md): with the submit worker
+// (render_thread.cpp, ssasr_submit_worker) the chain's shadow is the worker's. The game thread stages a delta: a header
+// with its masks, the chunks it names raw (touch-bit order) and its dirty constant groups raw (group order), with no
+// compare and no shadow; the worker's FinishStagedCapture compares them with the shadow, keeps the shadow, and
+// compacts the buffer in place into the delta the render thread reads (DeltaHeader, the chunks and groups taken):
+// byte for byte what MarkedDelta or the compare of every read chunk would have written, the compares made before any
+// shadow update as there. A rebase stages the whole device as before; the worker places the shadow and copies it in.
+// The order is the chain's: its captures are queued in the order they are made (a deferred one under the chain's
+// lock before the next draw of its device), and the worker takes them in queue order.
+// ---------------------------------------------------------------------------
+struct StageHeader {
+  uint64_t compare = 0;  // touch bits compared with the shadow (taken if they differ)
+  uint64_t blind = 0;    // touch bits taken without a compare (#45)
+  uint64_t check = 0;    // touch bits of the sparse check (compared; a difference is a missed mark, taken)
+  uint64_t vs = 0, ps = 0;  // the dirty groups staged (bit 63 - group), the vertex stage's first
+  uint64_t marked = 0;      // tagged | touched (MarksMissed's report)
+  // ssasr-nx (2026-11-27, the thread batch F1): of the bits above, those the worker rebuilds from its shadow and the
+  // setter log (no raw bytes staged), and of those, the ones staged raw as well for the sparse check (the rebuilt chunk
+  // compared with the device's).
+  uint64_t log = 0;
+  uint64_t logcheck = 0;
+  uint32_t groups_compared = 0;
+  uint32_t log_count = 0;  // F1: the log entries staged after the raw chunks
+  uint64_t pad[3] = {};
+};
+static_assert(sizeof(StageHeader) == 96 && sizeof(StageHeader) >= sizeof(DeltaHeader),
+              "the staged chunks start at or after the delta's: the compaction never writes ahead of what it reads");
+// The bytes a touch bit's chunk takes (the short tail chunk's own size).
+[[gnu::always_inline]] inline u32 TouchChunkBytes(u32 b) {
+  return ((kTouchBit.short_bits >> b) & 1) ? DeltaChunkSize(kTouchBit.chunk[b]) : kDeltaUnitBytes;
+}
+[[gnu::always_inline]] inline u32 TouchBitsBytes(uint64_t bits) {
+  u32 n = u32(std::popcount(bits & ~kTouchBit.short_bits)) * kDeltaUnitBytes;
+  for (uint64_t m = bits & kTouchBit.short_bits; m; m &= m - 1)
+    n += DeltaChunkSize(kTouchBit.chunk[std::countr_zero(m)]);
+  return n;
+}
+std::atomic<uint64_t> g_staged_deltas{0}, g_staged_bytes{0}, g_staged_chunks{0}, g_staged_groups{0};
+
+// Staging is on: the submit worker and the narrow chunk list (the read chunks are the 64 touch bits). (A staged
+// capture is never held as a tile twin: TakeTwinCapture.)
+bool StagingOn() {
+  static const bool on = render_thread::SubmitWorkerOn() && DeltasNarrowOn();
+  return on;
+}
+
+// The game thread's part: the header and the raw bytes into the capture's state (grown only, as MarkedDelta's). F1
+// (sh.log): the chunks rebuilt from the log are not copied; the log's entries that touch them follow the raw chunks
+// (the setter log is then empty for the next draw: the caller's), and the state is grown to the finished delta's most
+// so that the worker never grows it.
+[[gnu::hot]] void StageChunks(DrawCapture *capture, const u8 *bytes, StageHeader &sh) {
+  const uint64_t bits = sh.compare | sh.blind | sh.check;
+  const uint64_t raw = (bits & ~sh.log) | sh.logcheck;
+  const u32 groups_bytes = u32(std::popcount(sh.vs) + std::popcount(sh.ps)) * kDeltaUnitBytes;
+  u32 log_count = 0;
+  if (sh.log) {
+    const native::SetterLog &l = native::g_setter_log;
+    for (u32 k = 0; k < l.count; ++k) {
+      const native::SetterLogEntry &e = l.entry[k];
+      if ((native::TouchBit(e.offset) | native::TouchBit(e.offset + e.size - 1u)) & sh.log)
+        ++log_count;
+    }
+  }
+  sh.log_count = log_count;
+  const u32 size = u32(sizeof(StageHeader)) + TouchBitsBytes(raw) + log_count * u32(sizeof(native::SetterLogEntry)) +
+                   groups_bytes;
+  const u32 finished_most = sh.log ? u32(sizeof(DeltaHeader)) + TouchBitsBytes(bits) + groups_bytes : 0;
+  // Every line asked for first (DifferingChunks' way), then the copies.
+  for (uint64_t m = raw; m; m &= m - 1)
+    __builtin_prefetch(bytes + kTouchBit.at[std::countr_zero(m)]);
+  auto &out = capture->state;
+  if (out.size() < std::max(size, finished_most))
+    out.resize(std::max(size, finished_most));
+  u8 *const begin = out.data();
+  std::memcpy(begin, &sh, sizeof(sh));
+  u8 *to = begin + sizeof(StageHeader);
+  for (uint64_t m = raw; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    const u32 at = kTouchBit.at[b];
+    if (!((kTouchBit.short_bits >> b) & 1)) [[likely]] {
+      std::memcpy(to, bytes + at, kDeltaUnitBytes);
+      to += kDeltaUnitBytes;
+    } else {
+      const u32 csize = DeltaChunkSize(kTouchBit.chunk[b]);
+      std::memcpy(to, bytes + at, csize);
+      to += csize;
+    }
+  }
+  if (log_count) {
+    const native::SetterLog &l = native::g_setter_log;
+    for (u32 k = 0; k < l.count; ++k) {
+      const native::SetterLogEntry &e = l.entry[k];
+      if ((native::TouchBit(e.offset) | native::TouchBit(e.offset + e.size - 1u)) & sh.log) {
+        std::memcpy(to, &e, sizeof(e));
+        to += sizeof(e);
+      }
+    }
+  }
+  for (const auto [dirty, base] : {std::pair{sh.vs, kDeltaVertexF}, std::pair{sh.ps, kDeltaPixelF}}) {
+    for (uint64_t m = dirty; m;) {
+      const u32 group = u32(std::countl_zero(m));
+      std::memcpy(to, bytes + base + group * kDeltaUnitBytes, kDeltaUnitBytes);
+      to += kDeltaUnitBytes;
+      m &= ~(uint64_t(1) << (63 - group));
+    }
+  }
+  capture->staged = true;
+  capture->snapshot = SnapshotKind::Delta;
+}
+
+// MarkedDelta's game-thread half: its masks worked out and cleared exactly as there, the bytes staged.
+[[gnu::hot]] void MarkedStage(u32 device_va, d3d::Device *device, const u8 *bytes, DrawCapture *capture) {
+  namespace h50 = ::ssasr::host50;
+  if (h50::On(h50::N(16))) {  // MarkedDelta's N16: the buffer fetched for writing
+    const u8 *const out_data = capture->state.data();
+    const size_t ahead = std::min<size_t>(capture->state.capacity(), 512);
+    for (size_t k = 0; k < ahead; k += 64)
+      __builtin_prefetch(out_data + k, 1);
+  }
+  DeltaChain &c = g_delta;
+  uint64_t &marks = DeltaMarksOf(device_va);
+  const uint64_t touched = marks & kReadTouchBits;
+  marks = 0;
+  const uint64_t tagged = native::TagChunks(uint64_t(device->m_Pending[2]), uint64_t(device->m_Pending[3]),
+                                            uint64_t(device->m_Pending[4])) &
+                          kReadTouchBits;
+  const uint64_t vs = c.vs | uint64_t(device->m_Pending[0]);
+  const uint64_t ps = c.ps | uint64_t(device->m_Pending[1]);
+  c.vs = c.ps = 0;
+  for (auto &mask : device->m_Pending)
+    mask = 0;
+  const uint64_t blind_take = h50::On(45) ? touched : 0;
+  StageHeader sh;
+  sh.compare = (tagged | touched) & ~blind_take;
+  sh.blind = blind_take;
+  const int every = h50::MarkCheckEvery();
+  bool check_draw = false;
+  if (h50::VerifyOn() || (every > 0 && ++g_marked_deltas >= u32(every))) {
+    g_marked_deltas = 0;
+    if (h50::CensusOn())
+      h50::Add(h50::kMarkChecks);
+    sh.check = kReadTouchBits & ~(tagged | touched);
+    check_draw = true;
+  }
+  sh.vs = vs;
+  sh.ps = ps;
+  sh.marked = tagged | touched;
+  sh.groups_compared = h50::On(5) ? 1 : 0;
+  // ssasr-nx (2026-11-27, the thread batch F1): the chunks only the setters wrote, rebuilt on the worker from the log
+  // (none when it overflowed, or this is not its device); at a sparse check they are staged raw too and compared.
+  native::SetterLog &setter_log = native::g_setter_log;
+  if (native::g_log_slot == native::TouchSlotOf(device_va)) {
+    if (!setter_log.overflow && !g_setter_log_failed.load(std::memory_order_relaxed))
+      sh.log = touched & ~tagged & ~native::g_log_raw & (sh.compare | sh.blind);
+    else
+      g_log_overflows.fetch_add(setter_log.overflow ? 1 : 0, std::memory_order_relaxed);
+    sh.logcheck = check_draw ? sh.log : 0;
+  }
+  StageChunks(capture, bytes, sh);
+  setter_log.count = 0;  // (F1: the next draw's writes from here)
+  setter_log.overflow = false;
+  native::g_log_raw = 0;
+  ++c.deltas;
+  if (h50::CensusOn()) {
+    h50::Add(h50::kChunksMarked, uint64_t(std::popcount(tagged | touched)));
+    h50::Add(h50::kChunksCompared, uint64_t(std::popcount(sh.compare)));
+    h50::Add(h50::kChunksTakenBlind, uint64_t(std::popcount(blind_take)));
+    if (!(tagged | touched | vs | ps))
+      h50::Add(h50::kEmptyDeltas);
+    h50::Add(h50::kGroupsDirty, uint64_t(std::popcount(vs) + std::popcount(ps)));
+  }
+}
+
+// The compare of every read chunk's game-thread half (CaptureDelta's own path with the narrow list: the marks off or
+// failed): the masks as there, every read chunk staged for a compare, the groups taken whole.
+[[gnu::hot]] void CompareAllStage(d3d::Device *device, const u8 *bytes, DrawCapture *capture) {
+  DeltaChain &c = g_delta;
+  const uint64_t vs = c.vs | uint64_t(device->m_Pending[0]);
+  const uint64_t ps = c.ps | uint64_t(device->m_Pending[1]);
+  c.vs = c.ps = 0;
+  for (auto &mask : device->m_Pending)
+    mask = 0;
+  StageHeader sh;
+  sh.compare = kReadTouchBits;
+  sh.vs = vs;
+  sh.ps = ps;
+  sh.groups_compared = 0;
+  StageChunks(capture, bytes, sh);
+  native::g_setter_log.count = 0;  // (F1: every read chunk copied raw here: the log starts again)
+  native::g_setter_log.overflow = false;
+  native::g_log_raw = 0;
+  ++c.deltas;
+}
+
+// ssasr-nx (2026-11-27, the thread batch F1): a staged delta with chunks to rebuild from the setter log. The rebuilt
+// chunks take no staged bytes, so the delta is written into the worker's own buffer and copied back (the game thread
+// grew the state for it: StageChunks' finished_most). The same compares, order and shadow updates as the form below.
+void FinishStagedWithLog(DrawCapture *capture, const StageHeader &sh) {
+  namespace h50 = ::ssasr::host50;
+  DeltaChain &c = g_delta;
+  const bool neon = NeonCompareOn();
+  u8 *const begin = capture->state.data();
+  const uint64_t bits = sh.compare | sh.blind | sh.check;
+  const uint64_t raw = (bits & ~sh.log) | sh.logcheck;
+  // Where each raw chunk is, then the log's entries, then the groups.
+  const u8 *raw_at[64] = {};
+  const u8 *in = begin + sizeof(StageHeader);
+  for (uint64_t m = raw; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    raw_at[b] = in;
+    in += TouchChunkBytes(b);
+  }
+  const u8 *const entries = in;
+  in += sh.log_count * sizeof(native::SetterLogEntry);
+  const u8 *const groups_in = in;
+  // The rebuilt chunks: the shadow's (the device at the last draw), then every logged write in its order.
+  alignas(64) static thread_local u8 image[64][kDeltaUnitBytes];
+  for (uint64_t m = sh.log; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    std::memcpy(image[b], c.shadow + kTouchBit.at[b], TouchChunkBytes(b));
+  }
+  for (u32 k = 0; k < sh.log_count; ++k) {
+    native::SetterLogEntry e;
+    std::memcpy(&e, entries + k * sizeof(native::SetterLogEntry), sizeof(e));
+    const u8 *src = reinterpret_cast<const u8 *>(&e.bytes);
+    for (u32 j = 0; j < e.size; ++j) {
+      const u32 at = u32(e.offset) + j;
+      const uint64_t bit = native::TouchBit(at);
+      if (bit & sh.log) {
+        const u32 b = u32(std::countr_zero(bit));
+        image[b][at - kTouchBit.at[b]] = src[j];
+      }
+    }
+  }
+  g_log_chunks.fetch_add(uint64_t(std::popcount(sh.log)), std::memory_order_relaxed);
+  g_log_entries.fetch_add(sh.log_count, std::memory_order_relaxed);
+  // Each chunk's bytes: rebuilt, or raw; at a sparse check a rebuilt chunk that differs from the device's turns the log
+  // off for the run, and the device's bytes are used.
+  const u8 *chunk[64] = {};
+  for (uint64_t m = bits; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    chunk[b] = ((sh.log >> b) & 1) ? image[b] : raw_at[b];
+  }
+  for (uint64_t m = sh.logcheck; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    if (std::memcmp(image[b], raw_at[b], TouchChunkBytes(b)) != 0) {
+      chunk[b] = raw_at[b];
+      if (!g_setter_log_failed.exchange(true, std::memory_order_relaxed)) {
+        // The bytes that differ (device offset, rebuilt, device), up to eight, and how many log entries touched it.
+        std::string where;
+        int shown = 0;
+        for (u32 j = 0; j < TouchChunkBytes(b) && shown < 8; ++j) {
+          if (image[b][j] != raw_at[b][j]) {
+            where += fmt::format(" +{:#x}: {:02x} not {:02x};", u32(kTouchBit.at[b]) + j, image[b][j], raw_at[b][j]);
+            ++shown;
+          }
+        }
+        u32 touching = 0;
+        for (u32 k = 0; k < sh.log_count; ++k) {
+          native::SetterLogEntry e;
+          std::memcpy(&e, entries + k * sizeof(native::SetterLogEntry), sizeof(e));
+          touching += ((native::TouchBit(e.offset) | native::TouchBit(e.offset + e.size - 1u)) >> b) & 1;
+        }
+        RGPU_WARN("[renut] ssasr thread batch F1: device chunk +{:#x} rebuilt from the setter log differs from the "
+                  "device ({} of the draw's {} log entries touch it;{}): the setter log is off for the rest of the run",
+                  u32(kTouchBit.at[b]), touching, sh.log_count, where);
+      }
+    }
+  }
+  // The compares, every one before any shadow update.
+  uint64_t take = sh.blind;
+  for (uint64_t m = bits & ~sh.blind; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    const u32 at = kTouchBit.at[b];
+    const u32 csize = TouchChunkBytes(b);
+    const bool differs = csize != kDeltaUnitBytes ? ShortChunkDiffers(chunk[b], c.shadow + at, csize)
+                                                  : banjo::renut_gpu::Line64Differs(chunk[b], c.shadow + at, neon);
+    if (differs) {
+      take |= uint64_t(1) << b;
+      if ((sh.check >> b) & 1)
+        h50::MarksMissed(at, sh.marked);
+    }
+  }
+  uint64_t taken_groups[2] = {0, 0};
+  {
+    const u8 *g = groups_in;
+    int stage = 0;
+    for (const auto [dirty, base] : {std::pair{sh.vs, kDeltaVertexF}, std::pair{sh.ps, kDeltaPixelF}}) {
+      for (uint64_t m = dirty; m;) {
+        const u32 group = u32(std::countl_zero(m));
+        const uint64_t bit = uint64_t(1) << (63 - group);
+        if (!sh.groups_compared ||
+            banjo::renut_gpu::Line64Differs(g, c.shadow + base + group * kDeltaUnitBytes, neon))
+          taken_groups[stage] |= bit;
+        g += kDeltaUnitBytes;
+        m &= ~bit;
+      }
+      ++stage;
+    }
+  }
+  // The delta, in the worker's buffer, then over the staged bytes.
+  alignas(64) static thread_local u8 out_buf[kDeltaMaxBytes];
+  DeltaHeader h{};
+  u8 *out = out_buf + sizeof(DeltaHeader);
+  for (uint64_t m = bits; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    if (!((take >> b) & 1))
+      continue;
+    const u32 at = kTouchBit.at[b], i = kTouchBit.chunk[b];
+    const u32 csize = TouchChunkBytes(b);
+    std::memcpy(c.shadow + at, chunk[b], csize);
+    std::memcpy(out, chunk[b], csize);
+    out += csize;
+    h.chunks[i / 64] |= uint64_t(1) << (i % 64);
+  }
+  {
+    const u8 *g = groups_in;
+    int stage = 0;
+    for (const auto [dirty, base] : {std::pair{sh.vs, kDeltaVertexF}, std::pair{sh.ps, kDeltaPixelF}}) {
+      for (uint64_t m = dirty; m;) {
+        const u32 group = u32(std::countl_zero(m));
+        const uint64_t bit = uint64_t(1) << (63 - group);
+        if (taken_groups[stage] & bit) {
+          if (sh.groups_compared)
+            std::memcpy(c.shadow + base + group * kDeltaUnitBytes, g, kDeltaUnitBytes);
+          std::memcpy(out, g, kDeltaUnitBytes);
+          out += kDeltaUnitBytes;
+        }
+        g += kDeltaUnitBytes;
+        m &= ~bit;
+      }
+      ++stage;
+    }
+  }
+  h.vs = taken_groups[0];
+  h.ps = taken_groups[1];
+  std::memcpy(out_buf, &h, sizeof(h));
+  const u32 size = u32(out - out_buf);
+  std::memcpy(begin, out_buf, size);  // (state.size() is at least the finished delta's most: StageChunks)
+  capture->staged = false;
+  const u32 chunks = u32(std::popcount(take));
+  const u32 groups = u32(std::popcount(taken_groups[0]) + std::popcount(taken_groups[1]));
+  g_staged_deltas.fetch_add(1, std::memory_order_relaxed);
+  g_staged_bytes.fetch_add(size, std::memory_order_relaxed);
+  g_staged_chunks.fetch_add(chunks, std::memory_order_relaxed);
+  g_staged_groups.fetch_add(groups, std::memory_order_relaxed);
+  if (h50::CensusOn()) {
+    h50::Add(h50::kDeltas);
+    h50::Add(h50::kChunksTaken, chunks);
+    h50::Add(h50::kGroupsSame, uint64_t(std::popcount(sh.vs) + std::popcount(sh.ps)) - groups);
+    h50::Add(h50::kDeltaBytes, size);
+  }
+}
+
+// The submit worker's part ('pre' of the capture's item): a rebase's shadow, or a staged delta finished.
+void FinishStagedCapture(void *arg) {
+  namespace h50 = ::ssasr::host50;
+  DrawCapture *capture = static_cast<DrawCapture *>(arg);
+  DeltaChain &c = g_delta;
+  if (capture->snapshot == SnapshotKind::Rebase) {
+    PlaceShadowBuffer(GuestPtr<const u8>(capture->staged_va));
+    std::memcpy(c.shadow, capture->state.data(), d3d::kDeviceSnapshotSize);
+    capture->staged = false;
+    return;
+  }
+  const bool neon = NeonCompareOn();
+  u8 *const begin = capture->state.data();
+  StageHeader sh;
+  std::memcpy(&sh, begin, sizeof(sh));
+  if (sh.log) {  // ssasr-nx (the thread batch F1)
+    FinishStagedWithLog(capture, sh);
+    return;
+  }
+  const uint64_t bits = sh.compare | sh.blind | sh.check;
+  for (uint64_t m = bits; m; m &= m - 1)
+    __builtin_prefetch(c.shadow + kTouchBit.at[std::countr_zero(m)]);
+  // The compares, every one before any shadow update (MarkedDelta's order).
+  const u8 *in = begin + sizeof(StageHeader);
+  uint64_t take = sh.blind;
+  for (uint64_t m = bits; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    const u32 at = kTouchBit.at[b];
+    const bool is_short = (kTouchBit.short_bits >> b) & 1;
+    const u32 csize = is_short ? DeltaChunkSize(kTouchBit.chunk[b]) : kDeltaUnitBytes;
+    if (!((sh.blind >> b) & 1)) {
+      const bool differs = is_short ? ShortChunkDiffers(in, c.shadow + at, csize)
+                                    : banjo::renut_gpu::Line64Differs(in, c.shadow + at, neon);
+      if (differs) {
+        take |= uint64_t(1) << b;
+        if ((sh.check >> b) & 1)
+          h50::MarksMissed(at, sh.marked);
+      }
+    }
+    in += csize;
+  }
+  uint64_t taken_groups[2] = {0, 0};
+  const u8 *const groups_in = in;
+  {
+    const u8 *g = groups_in;
+    int stage = 0;
+    for (const auto [dirty, base] : {std::pair{sh.vs, kDeltaVertexF}, std::pair{sh.ps, kDeltaPixelF}}) {
+      for (uint64_t m = dirty; m;) {
+        const u32 group = u32(std::countl_zero(m));
+        const uint64_t bit = uint64_t(1) << (63 - group);
+        if (!sh.groups_compared ||
+            banjo::renut_gpu::Line64Differs(g, c.shadow + base + group * kDeltaUnitBytes, neon))
+          taken_groups[stage] |= bit;
+        g += kDeltaUnitBytes;
+        m &= ~bit;
+      }
+      ++stage;
+    }
+  }
+  // The copies: the shadow first (from the staged bytes), then the bytes down into the delta's place.
+  DeltaHeader h{};
+  u8 *out = begin + sizeof(DeltaHeader);
+  in = begin + sizeof(StageHeader);
+  for (uint64_t m = bits; m; m &= m - 1) {
+    const u32 b = u32(std::countr_zero(m));
+    const u32 at = kTouchBit.at[b], i = kTouchBit.chunk[b];
+    const u32 csize = ((kTouchBit.short_bits >> b) & 1) ? DeltaChunkSize(i) : kDeltaUnitBytes;
+    if ((take >> b) & 1) {
+      std::memcpy(c.shadow + at, in, csize);
+      std::memmove(out, in, csize);
+      out += csize;
+      h.chunks[i / 64] |= uint64_t(1) << (i % 64);
+    }
+    in += csize;
+  }
+  {
+    int stage = 0;
+    for (const auto [dirty, base] : {std::pair{sh.vs, kDeltaVertexF}, std::pair{sh.ps, kDeltaPixelF}}) {
+      for (uint64_t m = dirty; m;) {
+        const u32 group = u32(std::countl_zero(m));
+        const uint64_t bit = uint64_t(1) << (63 - group);
+        if (taken_groups[stage] & bit) {
+          if (sh.groups_compared)
+            std::memcpy(c.shadow + base + group * kDeltaUnitBytes, in, kDeltaUnitBytes);
+          std::memmove(out, in, kDeltaUnitBytes);
+          out += kDeltaUnitBytes;
+        }
+        in += kDeltaUnitBytes;
+        m &= ~bit;
+      }
+      ++stage;
+    }
+  }
+  h.vs = taken_groups[0];
+  h.ps = taken_groups[1];
+  std::memcpy(begin, &h, sizeof(h));
+  capture->staged = false;
+  const u32 size = u32(out - begin);
+  const u32 chunks = u32(std::popcount(take));
+  const u32 groups = u32(std::popcount(taken_groups[0]) + std::popcount(taken_groups[1]));
+  g_staged_deltas.fetch_add(1, std::memory_order_relaxed);
+  g_staged_bytes.fetch_add(size, std::memory_order_relaxed);
+  g_staged_chunks.fetch_add(chunks, std::memory_order_relaxed);
+  g_staged_groups.fetch_add(groups, std::memory_order_relaxed);
+  if (h50::CensusOn()) {  // (the census's counters are plain adds: one lost now and then with two threads adding)
+    h50::Add(h50::kDeltas);
+    h50::Add(h50::kChunksTaken, chunks);
+    h50::Add(h50::kGroupsSame, uint64_t(std::popcount(sh.vs) + std::popcount(sh.ps)) - groups);
+    h50::Add(h50::kDeltaBytes, size);
+  }
+}
+
 [[gnu::hot]] DrawCapture *CaptureDelta(u32 device_va, const DrawCall &call) {
   auto *device = GuestPtr<d3d::Device>(device_va);
   if (!device)
@@ -1594,21 +2119,32 @@ inline uint64_t ChangedGroups(uint64_t dirty, const u8 *bytes, const u8 *shadow,
   capture->call.up_indices = nullptr;
   const auto *bytes = reinterpret_cast<const u8 *>(device);
   CaptureStackHeaders(bytes, capture->stack_headers);  // blur-nx (2026-11-10, port 76; its key 215)
+  const bool staging = StagingOn();  // ssasr-nx (2026-11-27, the thread batch T1): the submit worker owns the shadow
   if (c.device.load(std::memory_order_relaxed) != device) {
     // The chain's first draw (or a frame's): the whole device, which the render thread takes as its own.
     for (auto &mask : device->m_Pending)
       mask = 0;
     TakeDeltaMarks(device_va);  // ssasr-nx (2026-11-26, batch 4 #2): the shadow is the whole device now
     capture->state.assign(bytes, bytes + d3d::kDeviceSnapshotSize);
-    PlaceDeltaShadow(device_va, bytes);  // ssasr-nx (2026-11-27, batch 5 H3, H31, H32)
-    std::memcpy(c.shadow, bytes, d3d::kDeviceSnapshotSize);
+    PlaceDeltaShadow(device_va, bytes, staging);  // ssasr-nx (2026-11-27, batch 5 H3, H31, H32)
+    if (staging) {  // (the thread batch T1: the worker places the shadow and copies the device in)
+      capture->staged = true;
+      capture->staged_va = device_va;
+    } else {
+      std::memcpy(c.shadow, bytes, d3d::kDeviceSnapshotSize);
+    }
     c.device.store(device, std::memory_order_relaxed);
     c.vs = c.ps = 0;
     capture->snapshot = SnapshotKind::Rebase;
     ++c.rebases;
     c.bytes += d3d::kDeviceSnapshotSize;
   } else if (MarkedDeltasOn(device_va)) {
-    MarkedDelta(device_va, device, bytes, capture);  // ssasr-nx (2026-11-26, batch 4 #2-#6, #43-#45)
+    if (staging)
+      MarkedStage(device_va, device, bytes, capture);  // ssasr-nx (the thread batch T1)
+    else
+      MarkedDelta(device_va, device, bytes, capture);  // ssasr-nx (2026-11-26, batch 4 #2-#6, #43-#45)
+  } else if (staging) {
+    CompareAllStage(device, bytes, capture);  // ssasr-nx (the thread batch T1)
   } else {
     const uint64_t vs = c.vs | uint64_t(device->m_Pending[0]);
     const uint64_t ps = c.ps | uint64_t(device->m_Pending[1]);
@@ -1741,6 +2277,11 @@ std::string SnapshotDeltaReport() {
     groups = g_delta.groups;
     g_delta.deltas = g_delta.rebases = g_delta.bytes = g_delta.chunks = g_delta.groups = 0;
   }
+  // ssasr-nx (2026-11-27, the thread batch T22): the staged deltas' sizes, counted by the submit worker.
+  bytes += g_staged_bytes.exchange(0, std::memory_order_relaxed);
+  chunks += g_staged_chunks.exchange(0, std::memory_order_relaxed);
+  groups += g_staged_groups.exchange(0, std::memory_order_relaxed);
+  const uint64_t staged_done = g_staged_deltas.exchange(0, std::memory_order_relaxed);
   const uint64_t draws = deltas + rebases;
   if (!draws)
     return {};
@@ -1763,6 +2304,15 @@ std::string SnapshotDeltaReport() {
     line += fmt::format("; Begin*Vertices deltas in the chain (banjo_renut_deferred_chain), {} draws of another device "
                         "made whole while one waited", cross);
   line += DrawerCensus();  // blur-nx (2026-11-13, M-31)
+  if (StagingOn())  // ssasr-nx (2026-11-27, the thread batch T1)
+    line += fmt::format("; {} deltas staged and finished on the submit worker", staged_done);
+  if (render_thread::SetterLogOn())  // ssasr-nx (2026-11-27, the thread batch F1)
+    line += fmt::format("; setter log: {} chunks rebuilt from {} entries, {} draws overflowed{}",
+                        g_log_chunks.exchange(0, std::memory_order_relaxed),
+                        g_log_entries.exchange(0, std::memory_order_relaxed),
+                        g_log_overflows.exchange(0, std::memory_order_relaxed),
+                        g_setter_log_failed.load(std::memory_order_relaxed) ? " (OFF: a rebuilt chunk differed)" : "");
+  line += render_thread::SubmitWorkerReport();
   if (DeltasVerifyOn()) {
     line += fmt::format("; verify: {} draws checked, {} differ", g_delta_verified.exchange(0, std::memory_order_relaxed),
                         g_delta_differ.exchange(0, std::memory_order_relaxed));
@@ -1783,11 +2333,13 @@ std::string SnapshotDeltaReport() {
   if (MarkedDeltasOn(device_va))
     return;
   const DeltaRuns &runs = DeltasNarrowOn() ? kDeltaReadRuns : kDeltaAllRuns;
+  const bool shadow = !StagingOn();  // ssasr-nx (the thread batch T1): the shadow is the submit worker's
   for (u32 r = 0; r < runs.count; ++r) {
     const u32 at = DeltaChunkOffset(runs.run[r].first);
     for (u32 k = 0; k < runs.run[r].count; ++k) {
       __builtin_prefetch(device + at + k * kDeltaUnitBytes);
-      __builtin_prefetch(g_delta.shadow + at + k * kDeltaUnitBytes);
+      if (shadow)
+        __builtin_prefetch(g_delta.shadow + at + k * kDeltaUnitBytes);
     }
   }
 }
@@ -1900,6 +2452,7 @@ void QueueDeferredDraw(u32 device_va, const DrawCall &call, const u8 *scratch, u
         if (it != g_deferred.end()) {
           // One not flushed (FlushDeferredVertices above queued it, so none is expected): dropped as the original
           // replaced it; its delta never reaches the render thread, so the chain rebases.
+          it->second.capture->staged = false;  // ssasr-nx (the thread batch T1): never finished, never queued
           g_capture_pool.Give(it->second.capture);
           g_deferred.erase(it);
           DeferredOf(device_va).fetch_sub(1, std::memory_order_acq_rel);  // blur-nx (2026-11-17)

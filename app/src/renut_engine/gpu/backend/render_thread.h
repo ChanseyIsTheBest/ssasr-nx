@@ -56,6 +56,15 @@ void QueuePrefetchedPlain(const void *prefetch0, const void *prefetch1, void (*f
 // to the fence, and the game may free what they use once it has passed.
 void QueueFenceCompletion(u32 completion_va, u32 fence, uint64_t after_callback);
 
+// ssasr-nx (2026-11-27, the thread batch T1; ssasr_submit_worker): the submit worker. On, every push from a thread
+// other than the render thread goes through it in order. QueuePrefetchedPlainPre is QueuePrefetchedPlain with a 'pre'
+// the worker runs on 'arg' before handing the item on (on the pushing thread when the worker is off).
+bool SubmitWorkerOn();
+bool SetterLogOn();  // ssasr-nx (the thread batch F1, ssasr_setter_log; with the submit worker)
+void QueuePrefetchedPlainPre(const void *prefetch0, const void *prefetch1, void (*fn)(void *), void *arg,
+                             void (*pre)(void *));
+std::string SubmitWorkerReport();  // "; submit worker: ..." for the 10 s report, empty when off
+
 // Guest callbacks (D3DDevice_InsertCallback) are numbered from 1 by the game
 // side (callbacks.h). The render thread reaches callback 'seq' once the work
 // queued before this marker has run; a guest thread then runs it and reports

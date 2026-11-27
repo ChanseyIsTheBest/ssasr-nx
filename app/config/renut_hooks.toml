@@ -1,1 +1,30 @@
 # katamari-nx: mid-asm hooks (none yet).
+
+# ssasr-nx (2026-11-27, the race-start crash; src/title_midasm_hooks.h): the material cache's two entry pools popped
+# under the critical section their frees take (0x828C7238). Each pop: the section taken before its head is loaded,
+# given back on its empty exit (the head null) or after the new head is stored. Each hook runs before its instruction.
+[[midasm_hook]]
+name = "SsasrPoolLock"
+address = 0x824619F8  # sub_824619B0: lis r11,-32114 (the pool at 0x828D8654 next)
+
+[[midasm_hook]]
+name = "SsasrPoolUnlockIfEmpty"
+address = 0x82461A08  # beq cr6,0x82461c3c (the pool empty)
+registers = ["r28"]
+
+[[midasm_hook]]
+name = "SsasrPoolUnlock"
+address = 0x82461A24  # beq cr6,0x82461c3c (after stw r9,4(r11): the new head stored; never taken)
+
+[[midasm_hook]]
+name = "SsasrPoolLock"
+address = 0x82461770  # sub_82461728: lis r11,-32114 (the pool at 0x828D8658 next)
+
+[[midasm_hook]]
+name = "SsasrPoolUnlockIfEmpty"
+address = 0x82461780  # beq cr6,0x824619a8 (the pool empty)
+registers = ["r27"]
+
+[[midasm_hook]]
+name = "SsasrPoolUnlock"
+address = 0x8246179C  # beq cr6,0x824619a8 (after stw r9,4(r11); never taken)

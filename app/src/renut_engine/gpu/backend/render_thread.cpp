@@ -29,6 +29,7 @@
 #include "renut_engine/display_sync.h"  // sa2-nx (2026-10-28): LateInputGuardUs
 
 #include <rex/cvar.h>
+#include <rex/kernel/guest_block_hook.h>  // ssasr-nx (the thread batch F3)
 
 // banjo-nx (2026-10-20, from sa2-nx): see g_done_waiters and Run.
 // rr6-nx (2026-11-03, from sasrt-nx, which found this on its console): the game running ahead of the render thread can
@@ -85,6 +86,31 @@ REXCVAR_DEFINE_BOOL(dishonored_renut_lockfree_queue, true, "Banjo/Enhancements",
                     "thread took and the render thread took back (two lock round trips a draw on two cores, and the "
                     "wake decision under the lock). Same order, same wakes. Off: the mutex and the vector")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// ssasr-nx (2026-11-27, the thread batch T1 / T6 / T7: out/thread_plan.md; the user: "I am ok moving them to another
+// thread as long as it as not the render thread").
+REXCVAR_DEFINE_BOOL(ssasr_submit_worker, false, "Banjo/Renut",
+                    "Every push from a thread other than the render thread goes to a submit ring, in the order of the "
+                    "pushes, and a submit worker thread (not the render thread) hands it on to the render thread's "
+                    "ring, finishing a staged draw capture first (queued.cpp: the shadow compare, the delta and the "
+                    "shadow's upkeep), so the game thread only copies the chunks a draw marked. Exact: the same captures "
+                    "in the same order. Needs dishonored_renut_lockfree_queue")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_setter_log, false, "Banjo/Renut",
+                    "With ssasr_submit_worker: the drawing device's setter writes are logged, and the submit worker "
+                    "rebuilds the chunks only the setters wrote from its shadow and the log instead of the game thread "
+                    "copying them from the device at the draw (the thread batch F1). Exact; checked at the sparse mark "
+                    "check (a difference turns it off for the run)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_draw_runs, false, "Banjo/Renut",
+                    "With ssasr_submit_worker: the drawing thread's staged draws go to the submit ring in runs of up to "
+                    "six, one slot each, claimed at the run's first draw (its place in the order) and published when "
+                    "full, before any other push, before a wait for the render thread and before the thread blocks in "
+                    "the kernel (the thread batch F3). The same items in the same order")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(ssasr_submit_worker_core, 2, "Banjo/Renut",
+                     "The submit worker's core (ssasr_submit_worker; -1: not pinned). The render thread is on core 1 "
+                     "(banjo_ring_core) and the game thread on core 0")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -122,6 +148,9 @@ inline Work MakeWork(std::function<void()> &&f) {
 struct Item {
   Work work;
   bool locked = true;  // run with State().mutex held
+  // ssasr-nx (2026-11-27, the thread batch T1): in the submit ring, the item is a draw (the render ring's wake batch);
+  // in the padding after 'locked' (an item stays 48 bytes).
+  bool submit_draw = false;
   const void *prefetch[2] = {};  // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_prefetch_next): fetched while the item before runs
   // ssasr-nx (2026-11-26, batch 4 #1): a plain item instead (QueuePrefetchedPlain: the game's draws): a function and
   // its argument, no std::function to build, move into the ring, call through its invoker and destroy.
@@ -223,6 +252,7 @@ std::vector<Item> g_queue;
 struct alignas(64) PushConfig {
   bool lockfree = false;
   bool notify_idle = true;
+  bool submit = false;  // ssasr-nx (2026-11-27, the thread batch T1): the submit ring takes the pushes (Start latches it)
   size_t wake_batch = 16;
 };
 PushConfig g_push_config;
@@ -318,6 +348,17 @@ Clock::duration g_busy{};
 Clock::time_point g_item_start{};
 Clock::duration g_waited{};
 thread_local bool t_render_thread = false;
+#if defined(__SWITCH__) && defined(__aarch64__)
+// ssasr-nx (2026-11-27, the thread batch T1): the calling thread without a TLS call (__aarch64_read_tp is a call at
+// every use on the Switch, batch 5 N14): its thread region's address, which the kernel keeps in tpidrro_el0, one per
+// thread. The render thread's and the submit worker's, for SubmitRouted.
+inline uintptr_t ThreadRegion() {
+  uintptr_t tp;
+  __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(tp));
+  return tp;
+}
+std::atomic<uintptr_t> g_render_region{0}, g_submit_region{0};
+#endif
 
 void Execute(Item &item) {
   ::renut::gpu::census::Scope census_scope(::renut::gpu::census::kRunItem);  // blur-nx (2026-11-17)
@@ -469,6 +510,9 @@ void Run() {
 #endif
   banjo::renut_gpu::OnRenderThreadStart();  // banjo-nx: its core and priority on the Switch
   t_render_thread = true;
+#if defined(__SWITCH__) && defined(__aarch64__)
+  g_render_region.store(ThreadRegion(), std::memory_order_relaxed);  // ssasr-nx (the thread batch T1): SubmitRouted
+#endif
   if (LockfreeOn()) {  // dishonored-nx (port 105, dishonored_renut_lockfree_queue)
     RunRing();
     return;
@@ -534,6 +578,8 @@ void Run() {
   g_done_cv.notify_all();
 }
 
+void StartSubmitWorker();  // ssasr-nx (2026-11-27, the thread batch T1): below
+
 void Start() {
   std::call_once(g_start_once, [] {
     InstallLateInput();  // banjo-nx (2026-10-19, banjo_late_input): the delay function (it reads the key per frame)
@@ -548,6 +594,7 @@ void Start() {
       g_ring = new RingSlot[kRingSlots];
       for (uint64_t i = 0; i < kRingSlots; ++i)
         g_ring[i].seq.store(i, std::memory_order_relaxed);
+      StartSubmitWorker();  // ssasr-nx (2026-11-27, the thread batch T1): before anything is accepted
       g_accepting.store(true, std::memory_order_release);
     }
     // Never joined or destroyed: the renderer's objects are left at exit too
@@ -565,8 +612,11 @@ void Start() {
 
 // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_wake_batch): before a thread waits for the render thread, the draws queued without a
 // wake are handed over. Requires g_mutex.
+void WakeSubmitForWait();  // ssasr-nx (2026-11-27, the thread batch T1): below
+
 void WakeForWaitLocked() {
   if (LockfreeOn()) {  // dishonored-nx (port 105, dishonored_renut_lockfree_queue)
+    WakeSubmitForWait();  // ssasr-nx (the thread batch T1): the worker's draws waiting for their batch, handed on now
     if (AddressWakeOn()) {  // blur-nx (2026-11-17, audit #11): the sleeper holds no g_mutex; g_waiting says it sleeps
       if (g_waiting.load(std::memory_order_seq_cst) && g_ring && RingReady(g_dequeue.load(std::memory_order_relaxed)))
         WakeRenderAddress();
@@ -611,8 +661,210 @@ bool PushRingWith(Fill &&fill, bool draw);
   return PushRingWith([&item](Item &slot_item) { slot_item = std::move(item); }, draw);
 }
 
+// ---------------------------------------------------------------------------
+// ssasr-nx (2026-11-27, the thread batch T1 / T6 / T7; out/thread_plan.md): the submit worker. With
+// ssasr_submit_worker, every push from a thread other than the render thread and the worker goes to the submit ring
+// (the render ring's form: claimed positions, published by their sequence) and the worker takes the positions in order,
+// runs an item's 'pre' (queued.cpp's finish of a staged draw capture) and pushes it on to the render ring: the render
+// thread gets the same items in the same order, one stage later. The game thread's push is the same kind of push as
+// before; what it no longer does is the capture's compare and delta (on the worker) and the render ring's publish and
+// wakes (the worker's).
+// ---------------------------------------------------------------------------
+struct alignas(64) SubSlot {
+  std::atomic<uint64_t> seq{0};
+  Item item;
+  void (*pre)(void *) = nullptr;
+};
+static_assert(sizeof(SubSlot) == 64, "a submit slot is one cache line");
+constexpr uint64_t kSubSlots = uint64_t(1) << 12;  // 256 KB; the worker is a few items behind at most
+SubSlot *g_sub_ring = nullptr;                    // made by Start before the worker runs
+EnqueueLine g_sub_enqueue_line;
+std::atomic<uint64_t> &g_sub_enqueue = g_sub_enqueue_line.pos;
+alignas(64) std::atomic<uint64_t> g_sub_dequeue{0};    // the next position the worker takes (its own)
+alignas(64) std::atomic<uint64_t> g_sub_forwarded{0};  // the positions handed on to the render ring (Drain)
+WaitingLine g_sub_waiting_line;
+std::atomic<bool> &g_sub_waiting = g_sub_waiting_line.flag;
+alignas(64) std::atomic<uint32_t> g_sub_wake_word{0};
+std::atomic<bool> g_sub_stop{false};
+std::mutex g_sub_mutex;  // the condition variable's (off the Switch)
+std::condition_variable g_sub_cv;
+std::atomic<uint64_t> g_sub_pre_count{0}, g_sub_sleeps{0}, g_sub_wakes{0}, g_sub_full{0};
+thread_local bool t_submit_worker = false;
+
+inline bool SubReady(uint64_t pos) {
+  return g_sub_ring[pos & (kSubSlots - 1)].seq.load(std::memory_order_acquire) == pos + 1;
+}
+inline bool SubReadySc(uint64_t pos) {
+  return g_sub_ring[pos & (kSubSlots - 1)].seq.load(std::memory_order_seq_cst) == pos + 1;
+}
+// The submit ring takes this thread's pushes: it is on, and this is neither the render thread nor the worker.
+[[gnu::always_inline]] inline bool SubmitRouted() {
+  if (!g_push_config.submit) [[likely]]
+    return false;
+#if defined(__SWITCH__) && defined(__aarch64__)
+  const uintptr_t me = ThreadRegion();
+  return me != g_render_region.load(std::memory_order_relaxed) && me != g_submit_region.load(std::memory_order_relaxed);
+#else
+  return !t_render_thread && !t_submit_worker;
+#endif
+}
+void WakeSubmit() {
+  g_sub_wakes.fetch_add(1, std::memory_order_relaxed);
+#if defined(__SWITCH__)
+  if (AddressWakeOn()) {
+    g_sub_wake_word.fetch_add(1, std::memory_order_seq_cst);
+    RexSwitchWakeAddress(reinterpret_cast<volatile uint32_t *>(&g_sub_wake_word), 1);
+    return;
+  }
+#endif
+  {
+    std::lock_guard lock(g_sub_mutex);
+  }
+  g_sub_cv.notify_one();
+}
+
+// A submit slot claimed (its position in 'pos'): the order of the claims is the order of the work.
+[[gnu::hot]] SubSlot *SubmitClaim(uint64_t &pos) {
+  pos = g_sub_enqueue.load(std::memory_order_relaxed);
+  SubSlot *slot;
+  for (;;) {
+    slot = &g_sub_ring[pos & (kSubSlots - 1)];
+    const uint64_t seq = slot->seq.load(std::memory_order_acquire);
+    const int64_t diff = int64_t(seq - pos);
+    if (diff == 0) {
+      if (g_sub_enqueue.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
+        break;
+    } else if (diff < 0) {
+      g_sub_full.fetch_add(1, std::memory_order_relaxed);
+      if (g_sub_waiting.load(std::memory_order_seq_cst))
+        WakeSubmit();
+      std::this_thread::yield();
+      pos = g_sub_enqueue.load(std::memory_order_relaxed);
+    } else {
+      pos = g_sub_enqueue.load(std::memory_order_relaxed);
+    }
+  }
+  __builtin_prefetch(&g_sub_ring[(pos + kRingAhead) & (kSubSlots - 1)], 1);
+  return slot;
+}
+void SubmitPublish(SubSlot *slot, uint64_t pos);
+
+// ssasr-nx (2026-11-27, the thread batch F3, ssasr_draw_runs): the drawing thread's staged draws in runs of up to
+// kRunDraws, one submit slot each. A run's slot is claimed at its first draw, so its place in the order is the place
+// of that draw's push, as before; it is published when the run is full, before the thread's next push of anything
+// else, before it waits for the render thread (Drain, a frame, a fence) and before it blocks or yields in the kernel
+// (rex::kernel's guest block hook): it never blocks while its open run holds up the worker and what others queued
+// after it. One claim, one line and one publish for up to six draws instead of one each (the push's cost was its
+// line traffic: the load after its stlr, 30 % of its samples, and its slot's sequence, 10 %). The worker hands each
+// draw on as its own item, as the draw pushes did: the same items in the same order.
+constexpr u32 kRunDraws = 6;
+struct alignas(64) DrawRun {
+  void (*fn)(void *) = nullptr;
+  void (*pre)(void *) = nullptr;
+  u32 count = 0;
+  u32 pad = 0;
+  struct {
+    void *arg;
+    const void *prefetch1;
+  } draw[kRunDraws] = {};
+};
+static_assert(sizeof(DrawRun) == 128, "a draw run is two lines");
+constexpr uint64_t kRuns = kSubSlots;  // (as many as the slots: a run's buffer is free again before its slot is)
+DrawRun *g_runs = nullptr;
+std::atomic<uintptr_t> g_run_owner{0};  // the one thread that makes runs (the first to push a staged draw)
+thread_local bool t_run_owner = false;  // (off the Switch: the same, by TLS)
+// The owner's own state.
+uint64_t g_run_next = 0;          // the run being filled (index into g_runs)
+SubSlot *g_run_slot = nullptr;    // its claimed submit slot; null: none open
+uint64_t g_run_pos = 0;           // that slot's position
+alignas(64) std::atomic<uint64_t> g_runs_done{0};  // runs the worker has handed on (their buffers free)
+std::atomic<uint64_t> g_runs_published{0}, g_run_draws{0};
+void RunMarker(void *) {}  // a run's slot's 'pre' (never called: the worker's sign)
+
+[[gnu::always_inline]] inline bool RunOwnerIsMe() {
+#if defined(__SWITCH__) && defined(__aarch64__)
+  const uintptr_t owner = g_run_owner.load(std::memory_order_relaxed);
+  return owner && owner == ThreadRegion();
+#else
+  return t_run_owner;
+#endif
+}
+
+// The open run published (the owner's).
+void FlushRun() {
+  SubSlot *const slot = g_run_slot;
+  if (!slot)
+    return;
+  g_run_slot = nullptr;
+  DrawRun &run = g_runs[g_run_next % kRuns];
+  ++g_run_next;
+  slot->item.locked = true;
+  slot->item.plain = nullptr;
+  slot->item.arg = &run;
+  slot->item.prefetch[0] = run.draw[0].arg;
+  slot->item.prefetch[1] = run.draw[0].prefetch1;
+  slot->item.submit_draw = true;
+  slot->pre = &RunMarker;
+  g_runs_published.fetch_add(1, std::memory_order_relaxed);
+  g_run_draws.fetch_add(run.count, std::memory_order_relaxed);
+  SubmitPublish(slot, g_run_pos);
+}
+[[gnu::always_inline]] inline void FlushRunIfOwner() {
+  if (g_runs && g_run_slot && RunOwnerIsMe())
+    FlushRun();
+}
+// The guest block hook (rex::kernel): a run held by this thread published before it blocks.
+void FlushRunBeforeBlock() {
+  FlushRunIfOwner();
+}
+
+// A push into the submit ring: claimed, filled, published; the worker woken when it sleeps and this is not a draw, or
+// a wake batch of draws is waiting, or someone waits for the render thread (a frame, a fence, Drain).
+template <typename Fill>
+[[gnu::hot]] bool SubmitPushWith(Fill &&fill, bool draw, void (*pre)(void *)) {
+  FlushRunIfOwner();  // ssasr-nx (the thread batch F3): this thread's open run first (its slot is ahead of this one)
+  uint64_t pos;
+  SubSlot *slot = SubmitClaim(pos);
+  fill(slot->item);
+  slot->item.submit_draw = draw;
+  slot->pre = pre;
+  SubmitPublish(slot, pos);
+  return true;
+}
+
+// The publish and the worker's wake.
+[[gnu::hot]] void SubmitPublish(SubSlot *slot, uint64_t pos) {
+  slot->seq.store(pos + 1, std::memory_order_seq_cst);
+  // The render ring's N4: a push below the position a look said cannot need a wake skips the ordered load. Every item
+  // waits for the wake batch here, draws or not (the PC check's first run: 101,049 wakes for 249,673 items, the
+  // non-draw items each waking a sleeping worker, a kernel call on the Switch): a thread that waits for the render
+  // thread wakes the worker itself (WakeForWaitLocked), and the worker's 2 ms slice bounds the rest. Same order.
+  std::atomic<uint64_t> &next = g_sub_enqueue_line.next_wake_check;
+  bool wake;
+  if (g_done_waiters.load(std::memory_order_relaxed) == 0) {
+    const uint64_t next_check = next.load(std::memory_order_relaxed);
+    if (pos < next_check && next_check - pos <= g_wake_batch) {
+      wake = false;
+    } else if (!g_sub_waiting.load(std::memory_order_seq_cst)) {
+      wake = false;
+      next.store(pos + g_wake_batch, std::memory_order_relaxed);
+    } else {
+      const uint64_t done = g_sub_dequeue.load(std::memory_order_relaxed);
+      wake = pos + 1 - done >= g_wake_batch;
+      next.store(wake ? pos + 1 : done + g_wake_batch - 1, std::memory_order_relaxed);
+    }
+  } else {
+    wake = g_sub_waiting.load(std::memory_order_seq_cst);
+  }
+  if (wake)
+    WakeSubmit();
+}
+
 template <typename Fill>
 [[gnu::hot]] bool PushRingWith(Fill &&fill, bool draw) {
+  // ssasr-nx (2026-11-27, the thread batch T1): the submit ring first, while it is on (the worker pushes here itself).
+  if (SubmitRouted())
+    return SubmitPushWith(fill, draw, nullptr);
   uint64_t pos = g_enqueue.load(std::memory_order_relaxed);
   RingSlot *slot;
   for (;;) {
@@ -744,7 +996,7 @@ void Push(std::function<void()> work, bool locked, const void *prefetch0 = nullp
   if (!g_started.load(std::memory_order_acquire)) [[unlikely]]
     Start();  // bangaio-nx (2026-10-29, v6): only until it has run (g_started; acquire since port 105's ring)
   if (LockfreeOn()) {  // dishonored-nx (port 105, dishonored_renut_lockfree_queue)
-    Item item{MakeWork(std::move(work)), locked, {prefetch0, prefetch1}};
+    Item item{MakeWork(std::move(work)), locked, false, {prefetch0, prefetch1}};
     if (g_accepting.load(std::memory_order_acquire) && PushRing(std::move(item), draw))
       return;
     // Stopping, or the render thread's own item in a full ring: run here, as a push while stopping did.
@@ -755,7 +1007,7 @@ void Push(std::function<void()> work, bool locked, const void *prefetch0 = nullp
     std::unique_lock lock(g_mutex);
     // (Work queued by the render thread's own work runs after it.)
     if (g_running && !g_stopping) {
-      g_queue.push_back({MakeWork(std::move(work)), locked, {prefetch0, prefetch1}});
+      g_queue.push_back({MakeWork(std::move(work)), locked, false, {prefetch0, prefetch1}});
       ++g_items_queued;
       // banjo-nx (from sa2-nx) (banjo_renut_wake_batch): a draw wakes a sleeping render thread once enough are queued.
       const bool wake = (g_render_waiting && (!draw || g_queue.size() >= WakeBatch())) ||
@@ -767,11 +1019,229 @@ void Push(std::function<void()> work, bool locked, const void *prefetch0 = nullp
     }
   }
   // Shutting down: nothing takes work any more, so run it here.
-  Item item{MakeWork(std::move(work)), locked, {}};
+  Item item{MakeWork(std::move(work)), locked, false, {}};
   Execute(item);
 }
 
+// ssasr-nx (2026-11-27, the thread batch T1): the submit worker's loop. The positions in order: an item's 'pre' (a
+// staged capture finished: queued.cpp), then the render ring's push (its publish and its wakes, T6). While anyone
+// waits for the render thread (a frame's, a fence's, Drain), every item it hands on wakes the render thread (a draw no
+// longer waits for its wake batch: the waiter's WakeForWaitLocked looked at the render ring before the item was in it).
+// With the ring empty it says it is going to sleep, looks once more, and sleeps (the render thread's protocol, RunRing).
+void SubmitRun() {
+#if defined(__SWITCH__) && defined(__aarch64__)
+  g_submit_region.store(ThreadRegion(), std::memory_order_relaxed);
+#endif
+  t_submit_worker = true;
+  banjo::renut_gpu::OnSubmitWorkerStart(REXCVAR_GET(ssasr_submit_worker_core));
+  uint64_t pos = g_sub_dequeue.load(std::memory_order_relaxed);
+  for (;;) {
+    if (!SubReady(pos)) {
+      g_sub_waiting.store(true, std::memory_order_seq_cst);
+      g_sub_sleeps.fetch_add(1, std::memory_order_relaxed);
+#if defined(__SWITCH__)
+      if (AddressWakeOn()) {
+        for (;;) {
+          const uint32_t word = g_sub_wake_word.load(std::memory_order_seq_cst);
+          if (SubReadySc(pos) || g_sub_stop.load(std::memory_order_acquire))
+            break;
+          RexSwitchWaitIfEqual(reinterpret_cast<volatile uint32_t *>(&g_sub_wake_word), word, 2'000'000);
+        }
+      } else
+#endif
+      {
+        std::unique_lock lock(g_sub_mutex);
+        while (!SubReadySc(pos) && !g_sub_stop.load(std::memory_order_acquire))
+          g_sub_cv.wait_for(lock, std::chrono::milliseconds(2));
+      }
+      g_sub_waiting.store(false, std::memory_order_relaxed);
+      if (!SubReady(pos)) {
+        if (g_sub_stop.load(std::memory_order_acquire))
+          break;
+        continue;
+      }
+    }
+    do {
+      SubSlot &slot = g_sub_ring[pos & (kSubSlots - 1)];
+      Item item = std::move(slot.item);
+      void (*const pre)(void *) = slot.pre;
+      slot.item.plain = nullptr;
+      slot.item.arg = nullptr;
+      slot.pre = nullptr;
+      slot.seq.store(pos + kSubSlots, std::memory_order_release);
+      ++pos;
+      g_sub_dequeue.store(pos, std::memory_order_relaxed);
+      if (pre == &RunMarker) {  // ssasr-nx (the thread batch F3): a draw run, each draw handed on as its own item
+        DrawRun *const run = static_cast<DrawRun *>(item.arg);
+        for (u32 k = 0; k < run->count; ++k) {
+          void *const arg = run->draw[k].arg;
+          if (run->pre) {
+            run->pre(arg);
+            g_sub_pre_count.fetch_add(1, std::memory_order_relaxed);
+          }
+          Item each;
+          each.locked = true;
+          each.prefetch[0] = arg;
+          each.prefetch[1] = run->draw[k].prefetch1;
+          each.plain = run->fn;
+          each.arg = arg;
+          const bool draw_each = g_done_waiters.load(std::memory_order_seq_cst) == 0;
+          if (!(g_accepting.load(std::memory_order_acquire) && PushRing(std::move(each), draw_each)))
+            Execute(each);
+        }
+        run->count = 0;
+        g_runs_done.fetch_add(1, std::memory_order_release);
+        g_sub_forwarded.store(pos, std::memory_order_release);
+        continue;
+      }
+      if (pre) {
+        pre(item.arg);
+        g_sub_pre_count.fetch_add(1, std::memory_order_relaxed);
+      }
+      const bool draw = item.submit_draw && g_done_waiters.load(std::memory_order_seq_cst) == 0;
+      item.submit_draw = false;
+      if (!(g_accepting.load(std::memory_order_acquire) && PushRing(std::move(item), draw)))
+        Execute(item);  // stopping: run here, as a push while stopping does
+      g_sub_forwarded.store(pos, std::memory_order_release);
+    } while (SubReady(pos));
+    // A waiter that counted itself after this batch's last look at g_done_waiters (it woke this thread before counting:
+    // QueueFrame, Drain, the fence waits): the render thread, asleep with items, is woken now rather than at its slice.
+    if (g_done_waiters.load(std::memory_order_seq_cst) > 0 && g_waiting.load(std::memory_order_seq_cst) &&
+        RingReady(g_dequeue.load(std::memory_order_relaxed))) {
+      if (AddressWakeOn()) {
+        WakeRenderAddress();
+      } else {
+        {
+          std::lock_guard lock(g_mutex);
+        }
+        g_work_cv.notify_one();
+      }
+    }
+  }
+}
+
+// Start's part (under g_mutex, before the render ring accepts): the ring, each slot free for its position, and the
+// worker; then pushes are routed to it.
+void StartSubmitWorker() {
+  if (!LockfreeOn() || !REXCVAR_GET(ssasr_submit_worker))
+    return;
+  g_sub_ring = new SubSlot[kSubSlots];
+  for (uint64_t i = 0; i < kSubSlots; ++i)
+    g_sub_ring[i].seq.store(i, std::memory_order_relaxed);
+  if (REXCVAR_GET(ssasr_draw_runs)) {  // ssasr-nx (the thread batch F3)
+    g_runs = new DrawRun[kRuns];
+    rex::kernel::SetGuestBlockHook(&FlushRunBeforeBlock);
+  }
+  banjo::renut_gpu::StartLongLivedThread(SubmitRun, 256 * 1024);
+  g_push_config.submit = true;
+  RGPU_INFO("Submit worker started (ssasr_submit_worker): the game's pushes go through it to the render thread{}",
+            g_runs ? "; staged draws in runs of up to 6 (ssasr_draw_runs)" : "");
+}
+
+// A thread about to wait for the render thread (WakeForWaitLocked): a sleeping worker with items is woken (it then
+// hands them on with a wake each, g_done_waiters being counted by then or soon after: the 2 ms slices bound the rest).
+void WakeSubmitForWait() {
+  if (g_push_config.submit && g_sub_waiting.load(std::memory_order_seq_cst) &&
+      SubReady(g_sub_dequeue.load(std::memory_order_relaxed)))
+    WakeSubmit();
+}
+
+// Waits until the worker has handed on every push claimed so far (Drain's first half).
+void DrainSubmit() {
+  if (!g_push_config.submit || !SubmitRouted())
+    return;
+  const uint64_t target = g_sub_enqueue.load(std::memory_order_acquire);
+  while (g_sub_forwarded.load(std::memory_order_acquire) < target) {
+    if (g_sub_waiting.load(std::memory_order_seq_cst))
+      WakeSubmit();
+    std::this_thread::yield();
+  }
+}
+
 } // namespace
+
+// ssasr-nx (2026-11-27, the thread batch T1)
+bool SubmitWorkerOn() {
+  static const bool on = REXCVAR_GET(ssasr_submit_worker) && REXCVAR_GET(dishonored_renut_lockfree_queue);
+  return on;
+}
+
+bool SetterLogOn() {  // ssasr-nx (2026-11-27, the thread batch F1)
+  static const bool on = SubmitWorkerOn() && REXCVAR_GET(ssasr_setter_log);
+  return on;
+}
+
+void QueuePrefetchedPlainPre(const void *prefetch0, const void *prefetch1, void (*fn)(void *), void *arg,
+                             void (*pre)(void *)) {
+  if (!g_started.load(std::memory_order_acquire)) [[unlikely]]
+    Start();
+  // ssasr-nx (2026-11-27, the thread batch F3): into the drawing thread's run (prefetch0 is the capture: 'arg').
+  if (g_runs && pre && prefetch0 == arg && SubmitRouted() && g_accepting.load(std::memory_order_acquire)) {
+    if (!RunOwnerIsMe()) {
+      uintptr_t none = 0;
+#if defined(__SWITCH__) && defined(__aarch64__)
+      g_run_owner.compare_exchange_strong(none, ThreadRegion(), std::memory_order_relaxed);
+#else
+      if (g_run_owner.compare_exchange_strong(none, 1, std::memory_order_relaxed))
+        t_run_owner = true;
+#endif
+    }
+    if (RunOwnerIsMe()) {
+      BeforePush();  // (the hooks' held work is a push of its own: it publishes this thread's open run before it)
+      if (g_run_slot) {
+        const DrawRun &open = g_runs[g_run_next % kRuns];
+        if (open.fn != fn || open.pre != pre)
+          FlushRun();
+      }
+      if (!g_run_slot) {
+        while (g_run_next - g_runs_done.load(std::memory_order_acquire) >= kRuns) {
+          if (g_sub_waiting.load(std::memory_order_seq_cst))
+            WakeSubmit();
+          std::this_thread::yield();
+        }
+        DrawRun &fresh = g_runs[g_run_next % kRuns];
+        fresh.fn = fn;
+        fresh.pre = pre;
+        fresh.count = 0;
+        g_run_slot = SubmitClaim(g_run_pos);
+      }
+      DrawRun &run = g_runs[g_run_next % kRuns];
+      run.draw[run.count].arg = arg;
+      run.draw[run.count].prefetch1 = prefetch1;
+      if (++run.count == kRunDraws)
+        FlushRun();
+      return;
+    }
+  }
+  if (!pre || !SubmitRouted() || !g_accepting.load(std::memory_order_acquire)) {
+    if (pre)
+      pre(arg);  // (the worker is off, or this thread is not routed: finished here, then queued as before)
+    QueuePrefetchedPlain(prefetch0, prefetch1, fn, arg);
+    return;
+  }
+  BeforePush();
+  const auto fill = [&](Item &slot_item) {
+    slot_item.locked = true;
+    slot_item.prefetch[0] = prefetch0;
+    slot_item.prefetch[1] = prefetch1;
+    slot_item.plain = fn;
+    slot_item.arg = arg;
+  };
+  SubmitPushWith(fill, true, pre);
+}
+
+std::string SubmitWorkerReport() {
+  if (!g_push_config.submit)
+    return std::string();
+  return fmt::format("; submit worker: {} items handed on, {} captures finished, {} sleeps, {} wakes, {} full waits{}",
+                     g_sub_forwarded.load(std::memory_order_relaxed), g_sub_pre_count.load(std::memory_order_relaxed),
+                     g_sub_sleeps.load(std::memory_order_relaxed), g_sub_wakes.load(std::memory_order_relaxed),
+                     g_sub_full.load(std::memory_order_relaxed),
+                     g_runs ? fmt::format("; draw runs: {} published, {} draws in them",
+                                          g_runs_published.load(std::memory_order_relaxed),
+                                          g_run_draws.load(std::memory_order_relaxed))
+                            : std::string());
+}
 
 void SetBeforePushHook(void (*hook)()) {
   g_before_push.store(hook, std::memory_order_relaxed);
@@ -893,6 +1363,7 @@ void CallbacksRun(uint64_t seq) {
 
 bool WaitForFenceProgress(std::chrono::milliseconds timeout) {
   BeforePush();  // vivapinata-nx (2026-11-11): nothing waits on work still held back
+  FlushRunIfOwner();  // ssasr-nx (the thread batch F3)
   std::unique_lock lock(g_mutex);
   if (!g_running || g_stopping)
     return false;
@@ -1033,6 +1504,8 @@ uint64_t FramesDone() {
 
 void Drain() {
   BeforePush();  // vivapinata-nx (2026-11-11): nothing waits on work still held back
+  FlushRunIfOwner();  // ssasr-nx (the thread batch F3): this thread's open run published (Drain waits for it)
+  DrainSubmit();  // ssasr-nx (2026-11-27, the thread batch T1): everything pushed so far in the render ring first
   std::unique_lock lock(g_mutex);
   if (!g_running || std::this_thread::get_id() == g_thread_id)
     return;
@@ -1064,6 +1537,10 @@ void Stop() {
     WakeRenderAddress();  // blur-nx (2026-11-17, audit #11)
   g_work_cv.notify_all();
   g_done_cv.notify_all();
+  if (g_push_config.submit) {  // ssasr-nx (2026-11-27, the thread batch T1): the worker hands on what it has and ends
+    g_sub_stop.store(true, std::memory_order_release);
+    WakeSubmit();
+  }
 }
 
 } // namespace renut::gpu::render_thread

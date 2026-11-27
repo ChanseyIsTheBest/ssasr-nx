@@ -1583,3 +1583,36 @@ console run so far; none since. Atmosphere's second report four minutes later wa
 on the HOME menu (X had nothing to close) launched the game again on top of the dead one, which failed its start and
 faulted in the log writer. The race script's third form presses A only while a title runs and fetches any new crash
 report.
+
+### The race-start crash, found (2026-11-27, the thread batch's PC poison races)
+
+The poison race of lf1 and of lc1 (the submit worker and the setter log on) both crashed at the same moment as
+loadsB_r5: the race start, ~70 s into the drive, when the game starts a burst of short-lived threads (XT@82432040) and
+opens the crowd loop (AUD_LOOP5.str). lf1: the main thread wrote guest 0x820F9DD4 (read-only data) in sub_824619B0 and
+the job thread called guest 0x3; lc1: the job thread called guest 0x3. 1 console race in 77 so far.
+
+The cause is the game's own code (recompiled as written; no native on it). The job objects (vtable 0x820F9DD0: slot
+1 runs the job, slot 2 frees it) come from two free lists (heads at 0x828D8654 and 0x828D8658), created after the
+critical section 0x828C7238 by sub_82462170:
+- sub_824619B0 / sub_82461728 (from sub_82462AB0, under the per-draw sub_8246AC00) pop a free job WITHOUT the lock:
+  head = *head, count + 1;
+- sub_824628E8 / sub_82462F00 (slot 2) push it back UNDER the lock: job->0 = head, head = job, count - 1.
+
+The PC watch race (lc1: ssasr_diag_watch_hooks=sub_82462AB0, ssasr_diag_watch_cs=828C7238) shows only the main
+thread F8000024 taking jobs and only the job thread F8000044 (started at 0x82463648, sub_82463438 its dispatch)
+freeing them. A free that lands between the pop's load of the head and its store of the next one links the job just
+taken back into the list: the next two pops hand it out twice, it is freed twice, and a freed job's first word (its
+vtable) is a list link. A slot read through that is the call to 0x3; a head that comes to point at a vtable is the
+write to 0x820F9DD4. On the Xbox 360 the window is the same few instructions; here the threads run truly in
+parallel and the timing is ours.
+
+What was ruled out: the critical section owner shortcut (kernel_critsec_pcr_owner: the PC self-check found 0
+differences in every report), the tree lookup's hand native (sub_8212EAC0: it only reads, the same node as the
+original) and sub_82462AB0's copy (a faithful copy; it calls the original allocator).
+
+The fix (ssasr_pool_lock, on): mid-asm hooks (config/renut_hooks.toml) take the same critical section around both
+pops: before the head is loaded (0x824619F8 / 0x82461770), given back on the empty exit (0x82461A08 / 0x82461780,
+the head null) or after the new head is stored (0x82461A24 / 0x8246179C). Nothing inside calls anything; the
+section is recursive and initialised before either pool exists (a section not initialised is left alone). The
+functions: src/title_midasm_hooks.h and src/cpu/title_midasm_hooks.cpp, the kernel's xeRtlEnterCriticalSectionAt /
+xeRtlLeaveCriticalSectionAt; the codegen template's pch includes the header.

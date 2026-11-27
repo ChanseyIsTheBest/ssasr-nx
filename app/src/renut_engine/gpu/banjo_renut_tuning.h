@@ -127,6 +127,9 @@ void StartLongLivedThread(void (*fn)(), size_t stack_bytes);
 
 // On the render thread, as it starts (backend/render_thread.cpp).
 void OnRenderThreadStart();
+// ssasr-nx (2026-11-27, the thread batch T1): on the submit worker, as it starts: the render thread's priority, pinned
+// to 'core' (ssasr_submit_worker_core; -1: not pinned).
+void OnSubmitWorkerStart(int32_t core);
 // On an untile helper of render/textures.cpp, as it starts (port 171: core 0 or 2, the render thread's priority).
 void OnCopyHelperStart(uint32_t index);
 // On a pipeline prebuild worker, as it starts (render/pipeline.cpp).
