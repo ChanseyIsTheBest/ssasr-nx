@@ -1437,6 +1437,8 @@ int g_stack_header_mode = 0;
   return g_stack_header_mode;
 }
 
+int StackHeaderModeNow() { return g_stack_header_mode ? g_stack_header_mode : LatchStackHeaderMode(); }
+
 void CaptureStackHeaders(const u8 *device, StackHeaderSet &out) {
   out.count = 0;
   if (::ssasr::host50::On(17) && device) {

@@ -34,10 +34,16 @@
 // banjo-nx (2026-10-20, from sa2-nx): see g_done_waiters and Run.
 // rr6-nx (2026-11-03, from sasrt-nx, which found this on its console): the game running ahead of the render thread can
 // rewrite data before the render thread reads it. Ryujinx rarely shows it; a slow GPU shows it constantly.
-REXCVAR_DEFINE_INT32(rr6_frames_ahead, 1, "Banjo/Enhancements",
-                     "How many frames the game may run ahead of Renut's render thread. 0: the game waits at its Swap "
-                     "until the render thread has done the frame. 1: one frame ahead. 2 (blur-nx #37, near-exact): two "
-                     "frames ahead (the game may rewrite data the render thread has yet to read)")
+// ssasr-nx (2026-11-28, the user: "we will make frames ahead 0 by default"): 0 here. With 1 the game rewrites a particle
+// batch's vertices (ps C7779FAE029A2457) for the next frame before the render thread reads them: big flat coloured
+// triangles over the screen (Icicle Valley's countdown, 6 of 9 PC races) and GPU stalls of up to 520 ms a frame at
+// Thunder Deck's and Whale Lagoon's intros. With 0: 5 of 5 PC races clean (docs/ssasr-notes.md). sasrt-nx, the same
+// engine, made the same change (its sasrt_renut_frames_ahead 0) for the same triangles.
+REXCVAR_DEFINE_INT32(rr6_frames_ahead, 0, "Banjo/Enhancements",
+                     "How many frames the game may run ahead of Renut's render thread. 0 (ssasr-nx's default): the "
+                     "game waits at its Swap until the render thread has done the frame. 1: one frame ahead (the game "
+                     "may rewrite data the render thread has yet to read: this game's particles turn into big coloured "
+                     "triangles). 2 (blur-nx #37, near-exact): two frames ahead")
     .range(0, 1)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(rr6_diag_render_delay_ms, 0, "Banjo/Enhancements",

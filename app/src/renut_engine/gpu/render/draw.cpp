@@ -114,6 +114,9 @@ REXCVAR_DEFINE_INT32(katamari_diag_tiles, 0, "Katamari/Debug",
 
 REXCVAR_DEFINE_STRING(banjo_renut_diag_blend_skip_exclude, "", "Banjo/Renut",
                       "Diagnostic: pixel shader hashes (hex, comma separated) banjo_gpu_blend_skip leaves alone");
+REXCVAR_DEFINE_STRING(banjo_renut_diag_skip_shaders, "", "Banjo/Renut",
+                      "Diagnostic: the draws of these vertex or pixel shaders (hex hashes, comma separated) are left "
+                      "out, to find which draw paints something");
 
 // banjo-nx (2026-10-20, from sa2-nx): see DrawStateLocked.
 REXCVAR_DEFINE_BOOL(banjo_renut_chain_reuse, true, "Banjo/Enhancements",
@@ -620,6 +623,27 @@ bool BlendSkipExcluded(const void *pixel_shader) {
   }();
   const auto *entry = static_cast<const ShaderCacheEntry *>(pixel_shader);
   return entry && !excluded.empty() && excluded.count(entry->hash);
+}
+
+// ssasr-nx (2026-11-28, Icicle Valley's coloured wedges): banjo_renut_diag_skip_shaders, the draws of these vertex or
+// pixel shaders (hex hashes, comma separated) left out, to find which draw paints something. Read once.
+bool DiagSkipShaders(uint64_t vs, uint64_t ps) {
+  static const std::unordered_set<uint64_t> skip = [] {
+    std::unordered_set<uint64_t> set;
+    const std::string list = REXCVAR_GET(banjo_renut_diag_skip_shaders);
+    size_t at = 0;
+    while (at < list.size()) {
+      const size_t comma = list.find(',', at);
+      const std::string item = list.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+      if (!item.empty())
+        set.insert(std::strtoull(item.c_str(), nullptr, 16));
+      if (comma == std::string::npos)
+        break;
+      at = comma + 1;
+    }
+    return set;
+  }();
+  return !skip.empty() && (skip.count(vs) || skip.count(ps));
 }
 
 constexpr u32 kMaxDrawVertices = 1u << 21;
@@ -15186,9 +15210,13 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   }
   // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_lean_diagnostics): the draw log's check once, not a call per draw.
   static const bool draw_log = !REXCVAR_GET(banjo_renut_lean_diagnostics) ||
-                               REXCVAR_GET(banjo_renut_diag_draw_log_s) > 0;
-  if (draw_log)
+                               REXCVAR_GET(banjo_renut_diag_draw_log_s) > 0 ||
+                               !REXCVAR_GET(banjo_renut_diag_skip_shaders).empty();
+  if (draw_log) {
     DrawLog(call, geometry, vs, ps, targets, key, sc, export_count);
+    if (DiagSkipShaders(vs ? vs->hash : 0, ps ? ps->hash : 0)) [[unlikely]]
+      return true;  // ssasr-nx (2026-11-28): banjo_renut_diag_skip_shaders
+  }
   // banjo-nx (2026-11-23, the Nutty Acres GPU work, banjo_renut_diag_tile_twins): N&B draws its sea once per predicated
   // tile (sub_82386BF8), the same tessellated draw twice in a row; what the twins' shaders read that differs.
   if (RttStaticDiagOn() && targets.color_count && targets.colors[0] && targets.colors[0]->width <= 256 &&

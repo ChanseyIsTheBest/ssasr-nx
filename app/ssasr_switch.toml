@@ -9,6 +9,10 @@ msaa_level = 1
 # Frame rate cap: "Off" (the game's own) or "30".
 frame_cap = "Off"
 
+# Brightness of the picture's midtones: -5 (darkest) to 3 (brightest); 0 is the game's own look. Black and white stay
+# as they are. Also in the game menu's Settings, where it applies at once.
+ssasr_brightness = 0
+
 # Language (the console's language setting as the game reads it): 1 English, 2 Japanese, 3 German, 4 French,
 # 5 Spanish, 6 Italian, 7 Korean, 8 Traditional Chinese, 9 Portuguese.
 user_language = 1

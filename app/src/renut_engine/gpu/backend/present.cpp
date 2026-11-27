@@ -5,6 +5,7 @@
  */
 #include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
 #include <cstring>
+#include <cmath>  // ssasr-nx (2026-11-28): ssasr_brightness
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -58,6 +59,13 @@ REXCVAR_DEFINE_DOUBLE(banjo_renut_diag_show_gamma, 1.0, "Banjo/Renut",
 REXCVAR_DEFINE_BOOL(banjo_renut_game_gamma, false, "Banjo/Renut",
                     "Apply the gamma ramp the game loads to the output, as the Xbox 360's display and banjo-nx's own "
                     "renderer do (N&B's darkens the midtones, about x^1.17). Off: Renut's output as before");
+// ssasr-nx (2026-11-28, the user: "could we also add an option in the games config in game menu to adjust the gamma or
+// something like that because it's so bright"; sasrt-nx's sasrt_display_gamma, as steps): the menu's Brightness row.
+REXCVAR_DEFINE_INT32(ssasr_brightness, 0, "SSASR",
+                     "Display: the picture's midtones at scan-out, -5 (darker) to +3 (brighter); 0 is the game's own "
+                     "look. An exponent of 1 - 0.1 x this on the game's gamma ramp (banjo_renut_game_gamma), so black "
+                     "and white stay and it costs nothing a pixel. Applied at once (the game menu's Brightness row)")
+    .range(-5, 3);
 
 REXCVAR_DEFINE_BOOL(renut_vsync, true, "Nuts&Bolts/Graphics",
                     "Show each frame at the display's refresh: no tearing, and the game runs at "
@@ -248,6 +256,25 @@ void PrepareGameGammaLocked(VideoState &s) {
   }
   if (!version || !Video::EnsureCommandListLocked())
     return;
+  // ssasr-nx (2026-11-28, ssasr_brightness): the step's exponent on the ramp's entries (worked out again only when the
+  // ramp or the step changes), and the step in the version, so a new step is uploaded as a new ramp is.
+  {
+    static std::array<uint16_t, 3 * 1024> adjusted;
+    static uint32_t adjusted_version = 0;
+    static int adjusted_step = 0;
+    const int step = std::clamp(int(REXCVAR_GET(ssasr_brightness)), -5, 3);
+    if (step != 0) {
+      if (adjusted_version != version || adjusted_step != step) {
+        const double exponent = 1.0 - 0.1 * step;
+        for (size_t i = 0; i < ramp.size(); ++i)
+          adjusted[i] = uint16_t(std::lround(1023.0 * std::pow(std::min(double(ramp[i]), 1023.0) / 1023.0, exponent)));
+        adjusted_version = version;
+        adjusted_step = step;
+      }
+      ramp = adjusted;
+    }
+    version += uint32_t(step + 5) << 24;  // the game's ramp versions stay far below 2^24
+  }
   // kameo-nx (2026-11-03): 8 bits, not 32-bit floats: a quarter of the bytes for each of a pixel's three fetches. Each entry
   // is what the 8-bit swapchain would make of its float: n / 1023 is never nearer an 8-bit rounding tie than 0.0014 of a
   // level (checked for all 1024 values), so round() and the render output agree.

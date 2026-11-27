@@ -1876,7 +1876,7 @@ bool StagingOn() {
 // MarkedDelta's game-thread half: its masks worked out and cleared exactly as there, the bytes staged.
 [[gnu::hot]] void MarkedStage(u32 device_va, d3d::Device *device, const u8 *bytes, DrawCapture *capture) {
   namespace h50 = ::ssasr::host50;
-  if (h50::On(h50::N(16))) {  // MarkedDelta's N16: the buffer fetched for writing
+  if (h50::On(h50::N(16)) && !h50::On(h50::N(60))) {  // MarkedDelta's N16 (N60 asked for these lines a draw ago)
     const u8 *const out_data = capture->state.data();
     const size_t ahead = std::min<size_t>(capture->state.capacity(), 512);
     for (size_t k = 0; k < ahead; k += 64)
@@ -2268,7 +2268,15 @@ void FinishStagedCapture(void *arg) {
   capture->call.up_vertices = nullptr;
   capture->call.up_indices = nullptr;
   const auto *bytes = reinterpret_cast<const u8 *>(device);
-  CaptureStackHeaders(bytes, capture->stack_headers);  // blur-nx (2026-11-10, port 76; its key 215)
+  // ssasr-nx (2026-11-28, the heavy scenes' host top 10): with Blur's fix off (the defaults) the call only cleared the
+  // count (60 ns a draw on the console): done here, the call skipped. The same set either way.
+  static int stack_mode = 0;
+  if (!stack_mode) [[unlikely]]
+    stack_mode = StackHeaderModeNow();
+  if (stack_mode == 1 && ::ssasr::host50::On(17))
+    capture->stack_headers.count = 0;
+  else
+    CaptureStackHeaders(bytes, capture->stack_headers);  // blur-nx (2026-11-10, port 76; its key 215)
   const bool staging = StagingOn();  // ssasr-nx (2026-11-27, the thread batch T1): the submit worker owns the shadow
   if (rebase) {
     // The chain's first draw (or a frame's): the whole device, which the render thread takes as its own.

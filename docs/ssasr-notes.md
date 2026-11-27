@@ -1650,3 +1650,44 @@ their compare sets 22.0 chunks, 13.8 with the fixed writers' chunks (scratchpad 
 device) mark all 17 (SsasrTagsWide; neither processor had a console sample in a race). The recording devices' tags
 check turns it off at a miss; the drawing device's mark check turns the marked compare off. The PC guard race with the
 mark check at every draw: 301,295 draws, 0 misses, 0 differ; the poison race clean. The console's sparse check stays.
+
+## Icicle Valley: the white and the coloured wedges (2026-11-28; the user: "icile valley seems a bit overly white can you check emulated ernderer as reference")
+PC races of Icicle Valley (Sonic, Single Race, the same input script) with Renut and with the emulated GPU
+(`--gpu_plugin=xenos`): the emulated GPU's snow is as white or whiter (race shots with every channel >= 245: 30.6 %,
+mean luma 199.6, against Renut's 26.2 % and 184.9; it draws without the game's gamma ramp, Renut with it). The Switch's
+shots match the PC Renut's at the same spots (out/icicle_valley_renderers.jpg). Rampart Road, the same snowy world,
+is not blown out on the console: the white is Icicle Valley's own ice and snow sections. The gamma ramp is applied
+on both (the "game gamma ramp applied" line; app/ssasr_switch_defaults.toml sets banjo_renut_game_gamma twice, true
+at the top and the base's false further down, and the applied ramp shows the true one is used).
+
+Big translucent flat-coloured triangles (magenta, orange, green, teal, purple) converging on the screen's centre, for
+seconds at a time, on both renderers and on the console (tour_c1: Icicle Valley's intro card and countdown; an Outer
+Forest race's end). Not the game's: no item exists at the countdown. Not a CPU enhancement (they came and went with
+the defaults: 6 of 9 PC races; the clean races with banjo_cpu_enhancements = false or the banjo_hand_* keys off were
+luck), not the trail native (ssasr_hand_trail_verify: 462,848 passes, 0 differ). **Frames ahead 0 clears them:**
+`rr6_frames_ahead` 0 (the game waits at its Swap until the render thread has done the frame) gave 5 of 5 clean PC races,
+the defaults alternated with them 2 of 2 full of wedges. So the game changes, in the frame after, data a draw of the
+frame before reads, before the render thread reads it: sasrt-nx's "big flat red / green triangles over the sky" at the
+countdown (its docs/deko3d-renderer.md, 2026-10-21), which made `sasrt_renut_frames_ahead` 0 its console default (and
+ran faster there: render thread 16-22 ms against 38-44). The draw: the particle batch vs 96727A5250534911 /
+ps C7779FAE029A2457 (41,040 indices, alpha blended; its white speed lines are the streaks the wedges come with), which
+on the console costs up to 520 ms of GPU a frame at Thunder Deck's intro (1-13 fps; the tour's c23) and is Whale
+Lagoon's intro stall too. The console test (queue_ahead.sh): the two intros and Icicle Valley with frames ahead 0,
+then the Seaside Hill A/B, 2 and 2.
+banjo_renut_diag_skip_shaders (draw.cpp, PC diagnostic):
+leaves out the draws of the shaders listed, for finding which draw paints something.
+
+## Frames ahead 0, the Brightness option, N60/N61 off (2026-11-28)
+- `rr6_frames_ahead` 0 is this port's default now (the code's and app/ssasr_switch_defaults.toml; the user: "we will
+  make frames ahead 0 by default"): the wedges above. The console's GPU-profile runs and a 2-and-2 A/B against 1
+  (queue_ahead.sh) measure what it costs or saves there (sasrt-nx's console gained).
+- `ssasr_brightness` (present.cpp; the user: "could we also add an option in the games config in game menu to adjust
+  the gamma ... because it's so bright"): -5 to +3, the game menu's Brightness row (twelve languages) and the player's
+  ssasr.toml. An exponent of 1 - 0.1 x step on the game's gamma ramp entries (the scan-out's table, made again only when
+  the ramp or the step changes; the step in the ramp's version, so it is uploaded as a new ramp is): black and white
+  stay, nothing more a pixel. PC: -3 gives [64] 194 -> 118 and [128] 463 -> 365 of 1023, [0] and [255] unchanged.
+- N60 and N61 off (ssasr_renut_host50_off "45,320,323,360,361"): loadsK's console A/B at Seaside Hill, on 31.5 / 31.2 /
+  31.3 ms a frame at 1,200 draws against off 31.1 / 30.3 / 30.4; the heavy windows 38.9 ms against 37.1 (host code
+  7.24 against 6.06).
+- The PC checks of the build with them (09:04): the guard race 278,451 draws checked, 0 differ, and the guard's and the
+  poison race's usual stack-slot reports only (sub_8216F670, 82359E78, 82456D90, 82468C28; 82507AE0).

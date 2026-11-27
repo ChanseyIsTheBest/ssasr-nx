@@ -233,6 +233,9 @@ struct StackHeaderSet {
   d3d::SurfaceDesc desc[5] = {};
 };
 void CaptureStackHeaders(const u8 *device, StackHeaderSet &out);
+// ssasr-nx (2026-11-28): the latched mode (1: off, blur_renut_stack_surface_headers false; 2: the stack's; 3: every
+// surface's), for a caller that skips the call when it is off.
+int StackHeaderModeNow();
 void SetReplayStackHeaders(const StackHeaderSet *set);
 // blur-nx (2026-11-10, port 76; its key 216: blur_renut_sample_grid_resolve): for a 4x or 2x colour surface, the
 // single-sampled target over the same EDRAM base with the same host format and scale whose pixels are its samples (4x:
