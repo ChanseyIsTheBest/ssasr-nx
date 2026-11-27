@@ -1626,9 +1626,11 @@ pool (captures made, deleted, MB held) showed it is not the worker's: as many gr
 empty and grown again; a rebase took a small capture, or a big one holding vertices, and grew it to the whole device
 (12,888 bytes); a vector grows to exactly the size asked, so the next slightly bigger draw grew it again. Each growth on
 the console is a malloc walking newlib's bins (the heap at its race peak: 1,244 MB in use of 3,030, 14 MB of it free in
-83,568 pieces) and the old buffer's free. Three exact fixes (only where buffers live):
-- rebases and whole captures take a big capture whose state already holds a device, Begin*Vertices one with room for
-  its vertices (CapturePool::TakeBig(BigNeed), from the last eight big ones);
+83,568 pieces) and the old buffer's free. Three exact changes (only where buffers live), two of them active:
+- (inactive: rebases and whole captures take a big capture whose state already holds a device, Begin*Vertices one
+  with room for its vertices, CapturePool::TakeBig(BigNeed). The big captures' list is N23's, and N23 is off by default
+  (ssasr_renut_host50_off "45,320,323": batch 5 measured it no better and maybe worse), so this never runs; the
+  censuses agree: the rebases grew as often with it as without it, lg2 against lg3);
 - a buffer that must grow grows to the size rounded up (GrowWithRoom: 2 KB state, 1 KB UP data, 8 KB deferred vertices);
 - the pool's byte cap 96 MB (was 32).
 After them (the PC census, the worker on): 0 captures made and 3-27 deleted a report after the first, staged growths
