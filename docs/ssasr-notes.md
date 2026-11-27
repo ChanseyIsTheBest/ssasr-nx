@@ -1455,3 +1455,131 @@ The thread placement (N1: the game thread alone on core 0) measured neutral (a l
 
 Parity with batch 4: the host items together are about 2 % of the host time (4.38 ms per 1,000 draws against 4.46),
 below one race's spread. builds/2026-11-27_0235_batch5j (md5 bfc2230b), commits 9d3e9de3 and 535f4e34.
+
+## The loads batch: L1-L125 and the M items found on the way (2026-11-27, from 07:08; the user: "Please work on all 125 try and do a couple big batches your discretion unintrrtupted for 24 hours when waiting on builds or runs to finish come up with nore ideqs and inplement them")
+
+The game thread's samples are 57 % loads and 15.8 % stores (batch4d's instruction census), so the four tables of ideas
+(L1-L125) were all about loads. Each item's status and reason: out/loads_plan.md (not committed). Scratchpad tools:
+addr_census.py, ctx_fields.py (with ctx_off/, the compiler's own offsetof of PPCContext), m3_named.py.
+
+### What the censuses showed
+
+- **The address census** (M1, `switch_profile_addresses`: the SDK sampler decodes the sampled load or store and works
+  out its address from the paused thread's registers; m1_census, 19 windows, 4,034 of the main thread's samples at a
+  load or store, 73.5 % of its running samples): the guest's physical heap through the 0xA0000000 view 44.5 %
+  (0xBA-0xBD), host heap and PPCContext 15.7 %, the executable's data 13.6 %, the host stack 11.8 %, the game image's
+  data 7.5 %, the guest stacks (0x70) 5.0 %, the store cards 1.9 %; the 0xE0000000 view never. 1.26 % cross a line.
+- **The TLB** (L26, banjo_tlb_test_s): a scattered access costs +1-4 ns in every guest view but 0xE0000000's (+34 ns:
+  it maps the physical memory 0x1000 further on, the 360's own layout, so its 2 MB chunks never line up), and +7 ns in
+  the executable's read-only data. The game thread never touches 0xE0000000 (M2: no).
+- **PPCContext by field** (M4): 6.4 % of the main thread's samples (batch 5's N19 counted 12.2 %: it took x0 for ctx
+  in the whole function, also after a call wrote it), most of it the copies' and natives' return write-backs (v0-v13
+  in pairs, r3-r12) and the reloads after their own calls that feed them.
+- **Why** (M3): those functions' LiveOut was ALL. The liveness analysis counts a function "taken" when any port source
+  names its address, and 208 of the 790 named were named only where nothing can call them: the natives' lists
+  (hand.txt, ssasr_natives.txt), the code generator's keep / exclude arrays in renut_config.toml, C++ comments,
+  strings and kNative_ enum names. They are 31.7 % of the main thread's samples (the natives of sub_82468C28,
+  82469D78, 82456A70, 8262A918; the copies of 824568C8, 8246AC00).
+
+### Batch A (exact; commit c2d8711d)
+
+L123 one-line ring slots (the work closure behind a pointer), L94 an 8,192-slot ring (512 KB, was 2 MB), L122 the
+capture record's per-draw fields on its first three lines, L93 the capture cleared at the take on the game thread
+instead of at the give-back on the render thread. L101 (the card store as asm, against aliasing) measured no.
+Console race loadsA: 33.9 fps at 1,062 draws a frame; 31.4 ms a frame at 1,200 draws (5J 31.7, 5F 31.3): parity.
+PC verify race: 0 of 11,173 delta draws differ, the guard's 4 known artefacts.
+
+### Batch B (exact; each with its switch)
+
+- M3, tools/leaf_dead_stores.py's address_taken: the mentions that cannot call no longer make a function "taken" (the
+  natives' list entries, the code generator's register arrays in a toml, C++ comments, strings and kNative_ names;
+  hand.txt's calls= of the hand-written natives still count, a toml's [functions] table still counts).
+  SSASR_LIVE_OUT_NAMES_ALL=1: as before. Fresh code generation: 6,463 functions taken (6,615), return write-backs
+  left out 4,153 (3,917), hand-over stores left out 1,568 (1,528); the rest of the ALL comes from callers whose own
+  LiveOut is ALL and from the 360 compiler's real cross-call register use.
+- M12, tools/localize_native.py's hook scan: the same register arrays no longer count as hooks, so the functions they
+  name can be copies (SSASR_COPIES_ARRAYS_AS_HOOKS=1: as before); L103: the six hottest generated functions in no list
+  (0.63 ms a frame) to the bulk list.
+- M7: the capture record's verify vector untouched with its (latched, off) switch off; M8: the constant groups'
+  lines asked for first; L107: six per-draw switches latched without a guarded static.
+- L24, ui/switch_code_blocks.cpp: the data and bss (35 MB) swapped onto a copy in line with 2 MB blocks with the text
+  and read-only data, copied last before the swap (ssasr_code_blocks_data = false: as before); the TLB test has a
+  "data and bss" line.
+- The address census gained the busiest L1 sets' lines (M5) and the executable's most sampled lines (M6).
+
+Batch B on the console (b06034c6, three races alternating with three of the baseline; six of the baseline in all):
+30.23 ms a frame at 1,200 draws against 30.72 (-0.49 ms, about one standard error); per function over the nine races
+the game code -0.20 ms a frame (the natives whose LiveOut M3 freed), the host +0.22 (B's drives had 3 % more draws), the
+game thread's total 25.26 against 25.27. A small gain at most.
+
+### Batch C: the user's two structural ideas (censuses M13-M15 first)
+
+- Idea 4, what a call can write (M16, tools/call_reloads.py, SSASR_CALL_RELOADS=0 to leave out): whole-program write
+  summaries of every function (its own stack only: 3,303; through its arguments at known offsets only: 1,337; anything:
+  15,613, nearly all of them because they store through a pointer they loaded), composed over the call graph; a guest
+  reload after a call takes the value its block read or wrote before it when the summary cannot reach the address
+  (REX_CALL_FWD_<T>; REX_CALL_FWD_OFF at compile time; checked against the real load in the hooked builds). 103 reloads
+  in 44 files; the PC guard build checked 2,343,135 of them: 0 differences. Why so few (--why): the caller's own store
+  through another register (4,068 re-reads), a call that may write anything (3,812), a barrier, atomic, indirect or
+  kernel call (2,386), a store through a computed address (1,509): telling a write through a loaded pointer from the
+  caller's address needs points-to or type information the generated code does not have.
+- Guest registers in host registers (M17, tools/localize_native.py, SSASR_MEMBER_REFS): a member of a copy that the
+  compiler must inline takes the guest registers its whole call tree mentions by reference, bound to its caller's
+  locals, instead of the hand-over through PPCContext (the caller's stores before the call, the member's loads at its
+  entry, its write-backs at each return, the caller's reloads after). The compiler had forwarded the loads already (ctx
+  is `restrict`) but not the stores: the context outlives the copy, so every inlined member's write-backs stayed, a
+  store per register per call. A call of such a member that still goes through the context (a promoted call's
+  indirect fallback) hands over and takes back every reference; the caller's dirty set takes what the member can
+  change. Not for a member whose tree mentions or changes everything, or over 64 registers. 2,067 members, 3,628 calls
+  without a hand-over. Two slips, both caught before the console: the first form's dirty set took a promoted line's
+  indirect fallback as storing (the PC guard: 11 copies' registers differed; the poison race: r1), and an empty
+  argument list wrote a trailing comma (a test compile).
+- M18 (SSASR_MEMBER_REFS_HAND, on with SSASR_MEMBER_REFS): M17 in the headers whose root has a native too, all but
+  the natives' own guest calls (hand.txt calls=), which a native makes through ctx (tools/ssasr_native_gen.py now
+  refuses a native body with a reference call). 2,082 members, 3,645 calls. Of the member places left: 77 the
+  compiler need not inline, 29 a native's guest calls, 7 over 64 registers: inside the copies register passing is
+  done; what is left of PPCContext is the real calls' hand-overs.
+
+Checks (PC, the guard build): the guard race 217.8 M copy calls compared with M17 (219.5 M with M18), the 4 known
+differences only; the r1 mirror 391.6 M calls, 0 differences; 2.4 M forwarded reloads (M16), 0 differences; the
+poison race to lap 2 with only the known sub_82507AE0 r11 artifact (the liveness model of __savevmx_117).
+
+### On the console (Seaside Hill, stock clocks, the 200 s drive; ms a frame at 1,200 draws, draw_fit.py)
+
+| Build | Races | ms a frame | fps (19 windows) |
+|---|---|---|---|
+| A (the morning's baseline) | 6 | 30.72 | 33.9-36.3 |
+| B | 4 (+1 crashed) | 30.33 | 34.7-35.6 |
+| C (+ M16) | 5 | 31.02 | 33.9-35.4 |
+| D (+ M17, the data and bss on 2 MB blocks) | 5 | 30.08 | 35.1-35.5 |
+| D with ssasr_code_blocks_data = false (toml only) | 3 | 30.43 | 34.4-35.2 |
+
+C's +0.7 ms against B is not M16's code: the functions that rose have the same size in both maps and the host (which C
+did not change) rose too: variance or placement. D against C: -0.9 ms (the game code -0.70 a frame, the host -0.36 in
+the first race's tables), well outside the noise (D's five within 0.3 ms). The A/B splits it: register passing about
+-0.6 ms (C 31.02 -> 30.43), the data and bss on 2 MB blocks about -0.35 (30.43 -> 30.08); the data's cost is the
+loader's copy that cannot be given back: 34 MB less free heap (the race's lowest 1,168 MB against 1,205). The slowest
+10 s window (24 fps) and the 1 % lows (about 22 fps; 13-15 in the worst window: single long frames) have not moved:
+0.6-0.9 ms is about 0.4 fps at 41 ms a frame, inside the race-to-race spread.
+
+### What else was measured and left (out/loads_plan.md has each item)
+
+- L2 store forwarding: in all copies and natives 47 scalar loads read bytes written in part or by two stores of the
+  same block, none hot: L12 (fixing them) no.
+- More copies: the generated code in no list is 1.76 ms a frame in all, its two largest kept out on purpose (the ARM
+  guard's NaN sign), the rest 0.05 ms and less. More natives: tools/ssasr_native_gen.py --report finds no vector copy
+  and no stack forward in the fifteen hottest copies (the copies have them already: ssasr_copy_rewrites.py).
+- L102: the Switch's D-form already adds in 64 bits (base + zext(reg) + disp), so the compiler tells same-base guest
+  accesses apart; different bases need points-to.
+- The game thread's _malloc_r (0.19 ms a frame): CaptureDelta's vector assigns growing pooled captures, batch 5's
+  H27 / N23 (measured worse, off).
+
+### The crash (the AMS crash reports, read only)
+
+loadsB's fifth race stopped 54 s into the drive: "[FATAL] Call to invalid or unregistered function at guest address
+0x00000003" from sub_82463438, the job worker (XT@82463648): it takes a job from its queue, marks it running and calls
+the job's vtable[1], which read 3: the job object was garbage (freed, reused or overwritten while queued). Once in every
+console run so far; none since. Atmosphere's second report four minutes later was the race script's: the close's A
+on the HOME menu (X had nothing to close) launched the game again on top of the dead one, which failed its start and
+faulted in the log writer. The race script's third form presses A only while a title runs and fetches any new crash
+report.

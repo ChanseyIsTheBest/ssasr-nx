@@ -177,3 +177,29 @@ Shared with the Poker Smash and ilomilo sessions (builds and Ryujinx taken in tu
   N20 and N23 measured and off by default; the thread placement neutral. PC verify races (b5_verify, b5c_verify,
   b5g_verify): the four known artefacts, no delta or mark miss. Commits 9d3e9de3, 535f4e34 (local, not pushed).
   builds/2026-11-27_0235_batch5j (md5 bfc2230b).
+- 2026-11-27 from 07:08, the loads batch (the user: "Please work on all 125 try and do a couple big batches your
+  discretion unintrrtupted for 24 hours when waiting on builds or runs to finish come up with nore ideqs and inplement
+  them"): L1-L125 (the four tables of load ideas) and M1... found on the way, in out/loads_plan.md. Batch A (one-line
+  ring slots, a smaller ring, the capture record's hot fields first, its clear moved to the take): console race loadsA
+  33.9 fps, 31.4 ms a frame at 1,200 draws (5J 31.7): parity; PC verify clean; commit c2d8711d. (The first PC
+  "build" for it did not run: bare `cmd` in the PowerShell tool is devkitPro's msys2 shim; the verify race was redone
+  on a real build of 07:43 and the commit message corrected.) M1, the address census in the SDK sampler
+  (switch_profile_addresses): the game thread never reads the 0xE0000000 view (the one on 4 KB pages, +34 ns), 44.5 %
+  of its loads and stores go to the physical heap through 0xA0000000. M4: PPCContext is 6.4 % of the game thread,
+  mostly the copies' return write-backs and reloads of functions whose LiveOut was ALL only because a list, a toml
+  keep-array or a comment names them (M3, 208 functions, 31.7 % of the samples).
+  Batch B (M3's LiveOut fix, M12's copies, L103's six, M7/M8/L107, the data on 2 MB blocks which did not run): 30.33
+  ms at 1,200 draws over four races (the baseline 30.72), one crash in a fifth (no report). Batch C (+ M16, the user's
+  "knowing what a call can write": whole-program write summaries, 103 reloads forwarded, 2.4 M checked on PC with 0
+  differences): 31.02 over five races; the functions that rose have the same code in both builds (placement or
+  variance). Batch D (+ M17, the user's "pass guest registers in host registers": 2,067 inlined members take the
+  registers by reference; + the data and bss on 2 MB blocks, which needed the relocation part between the read-only
+  data and the data swapped too): 30.08 over five races (35.1-35.5 fps): -0.9 ms against C. The A/B (loadsD with the
+  data on 4 KB pages, toml only: 30.43 over three): register passing about -0.6 ms, the data on 2 MB blocks about
+  -0.35 (34 MB of heap: the loader's copy stays). M18 (M17 in the natives' headers too) and the address census's L80
+  line: loadsE, built and checked on PC (219.5 M guarded calls, the 4 known differences). Commit 86c9d0e4 (local).
+  The AMS crash reports (the user's word, read only): loadsB_r5's crash was the guest job worker calling a function
+  pointer of 3 (a garbage job object; once in every run so far); a second report was the race script relaunching the
+  dead game with the close's A (the script's third form presses A only while a title runs). The lows (24 fps in the
+  slowest window, 1 % lows 13-15 in the worst) did not move. builds/2026-11-27_1136_loadsD (md5 381c5224),
+  2026-11-27_1247_loadsE (md5 99bf3013).
