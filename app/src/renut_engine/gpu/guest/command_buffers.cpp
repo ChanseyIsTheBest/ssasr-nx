@@ -1235,6 +1235,7 @@ void NoteUnmarked(const u8 *device, const u8 *shadow, uint64_t chunks, OpKind ki
   }
   // banjo-nx (2026-10-26, setter rewrite): with the setters' tags kept apart, a write they covered by a tag alone
   // could be the one missed: their tags go back into the devices first, and only a miss after that stops the marks.
+  native::g_tags_narrow = false;  // ssasr-nx (2026-11-27, N18): a change the tags missed: every state tag all 17 again
   if (!verify && native::g_tags_apart) {
     native::g_tags_apart = false;
     RGPU_ERROR("Recording from marks: a device chunk changed without a mark; the setters' tags go into the devices again "

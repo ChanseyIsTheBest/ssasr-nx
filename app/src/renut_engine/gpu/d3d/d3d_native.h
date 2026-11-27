@@ -99,8 +99,24 @@ constexpr FetchTagTable MakeFetchTagTable() {
 }
 inline constexpr FetchTagTable kFetchTagChunks = MakeFetchTagTable();
 static_assert(kTouchFetchBegin + 32 * 24 == kTouchFetchEnd);
+// ssasr-nx (2026-11-27, batch 5's N18 after the thread batch; ssasr_tags_narrow): the two state tags nearly every tagged
+// draw carries (2.10 and 2.17 alone: 91-98 % of them in the PC census) for the chunks their writers in the game's own
+// code store (scratchpad n18_writers.py: 2.10 the blend setters, 0x2938 0x2958-0x2960 0x2EF8/0x2EFC; 2.17 the depth
+// control and the private state, 0x2880-0x2988, 0x2A18-0x2ABF, 0x2EFC-0x2F18, 0x3244), not all 17 render-state chunks.
+// The D3D library's two pending processors (sub_8212DAA8, sub_82134E60) set tag bits from run-time masks: their entry
+// hooks mark all 17 (src/title_midasm_hooks.h). Any other writer is the mark check's to find (it turns this off, as
+// the tags check does). Off: every state tag stands for all 17, as before.
+inline bool g_tags_narrow = false;
+constexpr uint64_t kTag210Chunks = TouchBits(0x2900, 0x80) | TouchBits(0x2A80, 0x40) | TouchBits(0x2EC0, 0x40);
+constexpr uint64_t kTag217Chunks =
+    TouchBits(0x2880, 0x100) | TouchBits(0x2A00, 0xC0) | TouchBits(0x2EC0, 0x80) | TouchBits(0x3240, 0x40);
 inline uint64_t TagChunks(uint64_t states, uint64_t fetch, uint64_t misc) {
-  uint64_t chunks = (states | misc | (fetch >> 32)) ? kStateTagChunks : 0;
+  constexpr uint64_t kTwo = (uint64_t(1) << 10) | (uint64_t(1) << 17);
+  uint64_t chunks;
+  if (g_tags_narrow && (states & ~kTwo) == 0 && (misc | (fetch >> 32)) == 0) [[likely]]
+    chunks = ((states >> 10) & 1 ? kTag210Chunks : 0) | ((states >> 17) & 1 ? kTag217Chunks : 0);
+  else
+    chunks = (states | misc | (fetch >> 32)) ? kStateTagChunks : 0;
   for (uint32_t bits = uint32_t(fetch); bits; bits &= bits - 1)
     chunks |= kFetchTagChunks.chunks[31 - std::countr_zero(bits)];
   return chunks;

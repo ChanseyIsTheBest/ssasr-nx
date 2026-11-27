@@ -26,3 +26,9 @@ void SsasrPoolLock();
 void SsasrPoolUnlockIfEmpty(PPCRegister& head);
 // Before the pop's last `beq` at 0x82461A24 / 0x8246179C (never taken: the head was not null): given back.
 void SsasrPoolUnlock();
+
+// ssasr-nx (2026-11-27, batch 5's N18; ssasr_tags_narrow): at the entry of the D3D library's two pending processors
+// (sub_8212DAA8, sub_82134E60; r3 the device), which set dirty tags from run-time masks: the device's 17 render-state
+// chunks marked, so the narrowed map of tags 2.10 and 2.17 never has to stand for their writes. Nothing when it is off.
+// (Neither had a console sample in a race.)
+void SsasrTagsWide(PPCRegister& r3);

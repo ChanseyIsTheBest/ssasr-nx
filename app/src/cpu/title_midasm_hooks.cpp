@@ -8,6 +8,8 @@
 #include <rex/kernel/xboxkrnl/rtl.h>
 #include <rex/logging.h>
 
+#include "renut_engine/gpu/d3d/d3d_native.h"  // ssasr-nx (2026-11-27, N18): the touch marks
+
 REXCVAR_DEFINE_BOOL(ssasr_pool_lock, true, "SSASR/Fixes",
                     "The material cache's entry pools (sub_824619B0, sub_82461728) popped under the critical section "
                     "their frees take (0x828C7238): the main thread's pops and the cache thread's frees no longer "
@@ -51,4 +53,12 @@ void SsasrPoolUnlock() {
     t_held = false;
     rex::kernel::xboxkrnl::xeRtlLeaveCriticalSectionAt(kCacheLock);
   }
+}
+
+void SsasrTagsWide(PPCRegister& r3) {
+  namespace native = ::renut::gpu::native;
+  if (!native::g_tags_narrow) return;
+  const u32 slot = native::TouchSlotOf(r3.u32);
+  native::g_touch[slot].chunks |= native::kStateTagChunks;
+  if (slot == native::g_log_slot) native::g_log_raw |= native::kStateTagChunks;  // (F1: copied raw)
 }

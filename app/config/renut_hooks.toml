@@ -28,3 +28,15 @@ registers = ["r27"]
 [[midasm_hook]]
 name = "SsasrPoolUnlock"
 address = 0x8246179C  # beq cr6,0x824619a8 (after stw r9,4(r11); never taken)
+
+# ssasr-nx (2026-11-27, batch 5's N18; ssasr_tags_narrow; src/title_midasm_hooks.h): the D3D library's two pending
+# processors set dirty tags from run-time masks: at their entry (r3 the device) the 17 render-state chunks are marked.
+[[midasm_hook]]
+name = "SsasrTagsWide"
+address = 0x8212DAA8  # sub_8212DAA8: mflr r12
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "SsasrTagsWide"
+address = 0x82134E60  # sub_82134E60: mflr r12
+registers = ["r3"]

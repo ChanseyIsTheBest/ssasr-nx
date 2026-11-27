@@ -1636,3 +1636,17 @@ the console is a malloc walking newlib's bins (the heap at its race peak: 1,244 
 After them (the PC census, the worker on): 0 captures made and 3-27 deleted a report after the first, staged growths
 1-11 a report (were up to 19,882), rebases 5-31 (were 193-879), deferred vertices 3-250 (were up to 7,610); the pool
 29-85 MB. The PC guard race (li1): 360,792 draws, 0 differ; the poison race clean. loadsI carries them.
+
+### N18 done: tags 2.10 and 2.17 narrowed (2026-11-27, after the thread batch; ssasr_tags_narrow, on in the defaults)
+
+Batch 5 left N18 at "no": any state tag made a delta compare (and, with the submit worker, the game thread copy) all 17
+render-state chunks, and the two bits nearly every tagged draw carries could not be shown to stand for fewer, because
+the D3D library's two pending processors (sub_8212DAA8, sub_82134E60) set tag bits from run-time masks. The PC census
+after T1 (queued.cpp N18Report): 46-76 % of the staged draws carry a state tag, 91-98 % of those tags 2.10 / 2.17 alone,
+their compare sets 22.0 chunks, 13.8 with the fixed writers' chunks (scratchpad n18_writers.py: 2.10 the blend setters,
+0x2938 0x2958-0x2960 0x2EF8/0x2EFC, the processor's 0x2ABD/0x2ABF; 2.17 the depth control and the private state,
+0x2880-0x2988, 0x2A18-0x2ABF, 0x2EFC-0x2F18, 0x3244). Now TagChunks (d3d_native.h) maps those two alone to their sets
+(kTag210Chunks, kTag217Chunks; any other state tag still all 17), and mid-asm hooks at the two processors' entry (r3 the
+device) mark all 17 (SsasrTagsWide; neither processor had a console sample in a race). The recording devices' tags
+check turns it off at a miss; the drawing device's mark check turns the marked compare off. The PC guard race with the
+mark check at every draw: 301,295 draws, 0 misses, 0 differ; the poison race clean. The console's sparse check stays.

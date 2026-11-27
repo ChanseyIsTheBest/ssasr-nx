@@ -467,6 +467,25 @@ std::atomic<uint64_t> g_grow_uses[kGrowSites], g_grow_count[kGrowSites], g_grow_
   if (need > v.capacity()) [[unlikely]]
     v.reserve((need + step - 1) / step * step);
 }
+// ssasr-nx (2026-11-27, N18's census again, after T1): the game thread's staged copies: raw chunks a staged draw,
+// the draws a state tag made compare the 17 render-state chunks, and of those the draws whose state tags were 2.10
+// and 2.17 alone (the ones a narrowed map would help), with the chunks the narrowed sets would have copied instead.
+std::atomic<uint64_t> g_n18_draws{0}, g_n18_raw_chunks{0}, g_n18_state_tagged{0}, g_n18_only_two{0},
+    g_n18_chunks_now{0}, g_n18_chunks_narrow{0};
+std::string N18Report() {
+  const uint64_t draws = g_n18_draws.exchange(0, std::memory_order_relaxed);
+  const uint64_t raw = g_n18_raw_chunks.exchange(0, std::memory_order_relaxed);
+  const uint64_t tagged = g_n18_state_tagged.exchange(0, std::memory_order_relaxed);
+  const uint64_t two = g_n18_only_two.exchange(0, std::memory_order_relaxed);
+  const uint64_t now = g_n18_chunks_now.exchange(0, std::memory_order_relaxed);
+  const uint64_t narrow = g_n18_chunks_narrow.exchange(0, std::memory_order_relaxed);
+  return fmt::format("; N18 census: {} staged draws, {:.1f} raw chunks each; {} with a state tag ({:.0f} %), {} of them "
+                     "2.10 / 2.17 alone ({:.0f} %): their compare sets {:.1f} chunks, narrowed {:.1f}",
+                     draws, draws ? double(raw) / double(draws) : 0.0, tagged,
+                     draws ? 100.0 * double(tagged) / double(draws) : 0.0, two,
+                     tagged ? 100.0 * double(two) / double(tagged) : 0.0, two ? double(now) / double(two) : 0.0,
+                     two ? double(narrow) / double(two) : 0.0);
+}
 std::string GrowReport() {
   static const char *const kNames[kGrowSites] = {"whole", "rebase", "marked", "staged", "delta", "UP vertices",
                                                  "UP indices", "deferred vertices"};
@@ -1850,9 +1869,9 @@ bool StagingOn() {
   uint64_t &marks = DeltaMarksOf(device_va);
   const uint64_t touched = marks & kReadTouchBits;
   marks = 0;
-  const uint64_t tagged = native::TagChunks(uint64_t(device->m_Pending[2]), uint64_t(device->m_Pending[3]),
-                                            uint64_t(device->m_Pending[4])) &
-                          kReadTouchBits;
+  const uint64_t st = uint64_t(device->m_Pending[2]), ft = uint64_t(device->m_Pending[3]),
+                 mt = uint64_t(device->m_Pending[4]);  // (N18's census reads them after the clear below)
+  const uint64_t tagged = native::TagChunks(st, ft, mt) & kReadTouchBits;
   const uint64_t vs = c.vs | uint64_t(device->m_Pending[0]);
   const uint64_t ps = c.ps | uint64_t(device->m_Pending[1]);
   c.vs = c.ps = 0;
@@ -1874,6 +1893,28 @@ bool StagingOn() {
   sh.vs = vs;
   sh.ps = ps;
   sh.marked = tagged | touched;
+  if (h50::CensusOn()) [[unlikely]] {  // ssasr-nx (2026-11-27): N18's census after T1
+    g_n18_draws.fetch_add(1, std::memory_order_relaxed);
+    g_n18_raw_chunks.fetch_add(uint64_t(std::popcount(sh.compare | sh.blind | sh.check)), std::memory_order_relaxed);
+    if (st | mt | (ft >> 32)) {
+      g_n18_state_tagged.fetch_add(1, std::memory_order_relaxed);
+      constexpr uint64_t kTwo = (uint64_t(1) << 10) | (uint64_t(1) << 17);
+      if ((st & ~kTwo) == 0 && mt == 0 && (ft >> 32) == 0) {
+        // The narrowed sets (scratchpad n18_now.txt: the fixed writers' chunks).
+        const uint64_t c210 = native::TouchBits(0x2900, 0x80) | native::TouchBits(0x2A80, 0x40) |
+                              native::TouchBits(0x2EC0, 0x40);
+        const uint64_t c217 = native::TouchBits(0x2880, 0x100) | native::TouchBits(0x2A00, 0xC0) |
+                              native::TouchBits(0x2EC0, 0x80) | native::TouchBits(0x3240, 0x40);
+        uint64_t narrow_tag = ((st >> 10) & 1 ? c210 : 0) | ((st >> 17) & 1 ? c217 : 0);
+        for (uint32_t bits = uint32_t(ft); bits; bits &= bits - 1)
+          narrow_tag |= native::kFetchTagChunks.chunks[31 - std::countr_zero(bits)];
+        g_n18_only_two.fetch_add(1, std::memory_order_relaxed);
+        g_n18_chunks_now.fetch_add(uint64_t(std::popcount(sh.compare | sh.blind)), std::memory_order_relaxed);
+        g_n18_chunks_narrow.fetch_add(uint64_t(std::popcount(((narrow_tag & kReadTouchBits) | touched))),
+                                      std::memory_order_relaxed);
+      }
+    }
+  }
   sh.groups_compared = h50::On(5) ? 1 : 0;
   // ssasr-nx (2026-11-27, the thread batch F1): the chunks only the setters wrote, rebuilt on the worker from the log
   // (none when it overflowed, or this is not its device); at a sparse check they are staged raw too and compared.
@@ -2408,8 +2449,10 @@ std::string SnapshotDeltaReport() {
                         g_log_overflows.exchange(0, std::memory_order_relaxed),
                         g_setter_log_failed.load(std::memory_order_relaxed) ? " (OFF: a rebuilt chunk differed)" : "");
   line += render_thread::SubmitWorkerReport();
-  if (::ssasr::host50::CensusOn())  // ssasr-nx (2026-11-27, the malloc census)
+  if (::ssasr::host50::CensusOn()) {  // ssasr-nx (2026-11-27, the malloc census, N18's)
     line += GrowReport();
+    line += N18Report();
+  }
   if (DeltasVerifyOn()) {
     line += fmt::format("; verify: {} draws checked, {} differ", g_delta_verified.exchange(0, std::memory_order_relaxed),
                         g_delta_differ.exchange(0, std::memory_order_relaxed));

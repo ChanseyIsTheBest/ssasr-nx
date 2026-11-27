@@ -147,6 +147,14 @@ REXCVAR_DEFINE_BOOL(banjo_renut_touch_compare, true, "Banjo/Enhancements",
                     "op compares the chunks that changed rather than all the game set again. Exact. A/B 26. Off: every "
                     "write stored and marked, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// ssasr-nx (2026-11-27, batch 5's N18 after the thread batch; d3d_native.h TagChunks): tags 2.10 and 2.17 alone stand for
+// their writers' chunks, not all 17 render-state chunks (91-98 % of the tagged draws: 22 chunks copied and compared, 13.8
+// narrowed, in the PC census). The two pending processors' entry hooks mark all 17; the mark check and the tags check
+// turn it off at a change it would have missed.
+REXCVAR_DEFINE_BOOL(ssasr_tags_narrow, false, "SSASR/Enhancements",
+                    "Dirty tags 2.10 and 2.17 alone stand for the chunks their writers store (the blend and depth state), "
+                    "not all 17 render-state chunks; the D3D library's pending processors mark all 17 (mid-asm hooks)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_renut_tags_apart, true, "Banjo/Enhancements",
                     "Renut's renderer (2026-10-26): a recording device's native setters keep their dirty tags out of "
                     "the device (their writes mark their chunks already), so a recorded op compares the render state's "
@@ -2723,6 +2731,9 @@ bool UploadCached() {
 void BeforeDeviceCreated() {
   renut::gpu::native::g_touch_compare = REXCVAR_GET(banjo_renut_touch_compare);  // banjo-nx (2026-10-26)
   renut::gpu::native::g_tags_apart = REXCVAR_GET(banjo_renut_tags_apart);
+  renut::gpu::native::g_tags_narrow = REXCVAR_GET(ssasr_tags_narrow);  // ssasr-nx (2026-11-27, N18)
+  if (renut::gpu::native::g_tags_narrow)
+    REXLOG_INFO("[renut] ssasr_tags_narrow: tags 2.10 and 2.17 alone stand for their writers' chunks");
   // The two rules outside the enhancement table (no master switch), stated once.
   REXLOG_INFO("[renut] banjo_renut_exact_streams {}; banjo_renut_keep_gpu_written {}{}; banjo_renut_memory_policy {}{}",
               REXCVAR_GET(banjo_renut_exact_streams), REXCVAR_GET(banjo_renut_keep_gpu_written),

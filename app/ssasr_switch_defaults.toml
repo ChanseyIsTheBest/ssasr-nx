@@ -43,6 +43,11 @@ blur_renut_stack_surface_headers = false
 # ssasr-nx (2026-11-27, the thread batch T1): the submit worker (exact: the PC verify races; loadsG's console A/B:
 # -0.9 ms at 1,200 draws, -1.5 at 1,700, +1 fps).
 ssasr_submit_worker = true
+# ssasr-nx (2026-11-27, batch 5's N18 after the thread batch): dirty tags 2.10 and 2.17 alone stand for their writers'
+# chunks (13.6 chunks a tagged draw compared and copied, was 22.0); the D3D library's two pending processors mark all 17
+# (mid-asm hooks). The PC guard race with the mark check at every draw: 301,295 draws, 0 misses, 0 differ. The console
+# keeps the sparse mark check (every 256 draws), which turns the marked compare off at a miss.
+ssasr_tags_narrow = true
 # Feeds only the 10 s report's libnx line (the player's settings have no log).
 switch_perf_count_calls = false
 gpu_plugin = ""
