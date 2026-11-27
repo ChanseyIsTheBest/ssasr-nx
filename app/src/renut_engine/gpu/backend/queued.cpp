@@ -214,6 +214,8 @@ bool SmallCapturesOn();
 // instruction), as did the render thread's empty() test and the give-back's capacity().
 bool DeltasVerifyOn();
 
+// ssasr-nx (2026-11-27, the malloc census): captures made new (none in the pool) and deleted at a give (the pool full).
+std::atomic<uint64_t> g_pool_new{0}, g_pool_deleted{0};
 class CapturePool {
 public:
   // bangaio-nx (2026-10-29): room for the most the pool keeps, so that no push under the lock reallocates.
@@ -231,10 +233,29 @@ public:
   // bytes (the pool handed out its captures in any order), each a malloc walking newlib's bins (_malloc_r 0.16-0.19 ms
   // a frame) and the old buffer's free on the render thread. The pool now keeps such captures apart and gives them to the
   // draws that need them; the rest as before. Only where buffers live: the captures' contents are the same.
-  DrawCapture *TakeBig() {
+  // ssasr-nx (2026-11-27, the malloc follow-up's second fix; the PC census: a rebase still grew one in three of its
+  // captures): the big ones are two kinds, a whole device's state and a Begin*Vertices draw's vertices, and the last
+  // one was often the other kind. 'need' picks one of the right kind from the last eight when there is one.
+  enum class BigNeed { kAny, kState, kVertices };
+  DrawCapture *TakeBig(BigNeed need = BigNeed::kAny) {
     if (::ssasr::host50::On(::ssasr::host50::N(23))) {
       std::lock_guard lock(mutex_);
       if (!big_.empty()) {
+        if (need != BigNeed::kAny) {
+          const size_t last = big_.size() - 1;
+          for (size_t k = 0, i = big_.size(); k < 8 && i > 0; ++k) {
+            --i;
+            const DrawCapture &c = *big_[i];
+            if (need == BigNeed::kState ? c.state.capacity() >= d3d::kDeviceSnapshotSize
+                                        : c.vertices.capacity() >= 4096) {
+              if (i != last) {
+                std::swap(big_[i], big_[last]);
+                std::swap(big_held_[i], big_held_[last]);
+              }
+              break;
+            }
+          }
+        }
         DrawCapture *capture = big_.back();
         big_.pop_back();
         DropHeldLocked(big_held_, 1);
@@ -280,6 +301,7 @@ public:
         }
         return capture;
       }
+      g_pool_new.fetch_add(1, std::memory_order_relaxed);  // ssasr-nx (the malloc census)
       return new DrawCapture();
     }
     {
@@ -292,6 +314,7 @@ public:
         return capture;
       }
     }
+    g_pool_new.fetch_add(1, std::memory_order_relaxed);  // ssasr-nx (the malloc census)
     return new DrawCapture();
   }
   // banjo-nx (2026-10-20, from sa2-nx): 'render_thread' from the render thread's items (only that thread then touches its batch; a
@@ -321,8 +344,11 @@ public:
               c = nullptr;
           }
         }
-        for (DrawCapture *c : given)
+        for (DrawCapture *c : given) {
+          if (c)
+            g_pool_deleted.fetch_add(1, std::memory_order_relaxed);  // ssasr-nx (the malloc census)
           delete c;
+        }
         given.clear();
         return;
       }
@@ -333,8 +359,10 @@ public:
           return;
       }
     }
+    g_pool_deleted.fetch_add(1, std::memory_order_relaxed);  // ssasr-nx (the malloc census)
     delete capture;
   }
+  size_t HeldBytesNow() const { return held_; }  // ssasr-nx (the malloc census; read without the lock)
 
 private:
   // bangaio-nx (2026-10-29, banjo_renut_small_captures, A/B 82 here): the console's missile storm queued ~4,250 draws a frame.
@@ -345,7 +373,11 @@ private:
   // 12.9 KB each: the byte cap holds them to about as many as before (32 MB: 2,048 of those were 26 MB).
   static constexpr size_t kMaxFree = 2048;        // more than a frame's draws in flight (banjo-nx: ~2,000 a frame)
   static constexpr size_t kMaxFreeSmall = 8192;   // bangaio-nx: twice the storm's
-  static constexpr size_t kMaxHeldBytes = size_t(32) << 20;
+  // ssasr-nx (2026-11-27, the malloc follow-up's third fix): 96 MB, was 32. The PC census: the pool at 28-31 MB of the
+  // 32 in five reports of six, making and deleting 3,700-4,700 captures a report (each new one empty, grown again on the
+  // game thread). The console's heap at its race peak: 1,244 MB in use of 3,030 (14 MB of it free in 83,568 pieces:
+  // why each malloc there walks so long).
+  static constexpr size_t kMaxHeldBytes = size_t(96) << 20;
   static constexpr size_t kBatch = 32;      // banjo-nx (from sa2-nx): captures a thread takes or gives back at once
 
   static u32 HeldBytes(const DrawCapture &c) {
@@ -402,6 +434,56 @@ private:
   std::vector<DrawCapture *> render_given_;  // banjo-nx (from sa2-nx): the render thread's
 };
 CapturePool g_capture_pool;
+
+// ssasr-nx (2026-11-27, the malloc follow-up: _malloc_r 0.26 ms a frame of the game thread with the submit worker on,
+// 0.20 before it): at each place the game thread writes a capture's buffer, how often the buffer had to grow (a malloc,
+// and the old buffer's free), in the census's snapshot line (ssasr_renut_host50_census).
+enum GrowSite : u32 {
+  kGrowWhole,
+  kGrowRebase,
+  kGrowMarked,
+  kGrowStaged,
+  kGrowDelta,
+  kGrowUpVertices,
+  kGrowUpIndices,
+  kGrowDeferred,
+  kGrowSites
+};
+std::atomic<uint64_t> g_grow_uses[kGrowSites], g_grow_count[kGrowSites], g_grow_bytes[kGrowSites];
+[[gnu::always_inline]] inline void NoteGrow(GrowSite site, size_t capacity, size_t need) {
+  if (::ssasr::host50::CensusOn()) [[unlikely]] {
+    g_grow_uses[site].fetch_add(1, std::memory_order_relaxed);
+    if (need > capacity) {
+      g_grow_count[site].fetch_add(1, std::memory_order_relaxed);
+      g_grow_bytes[site].fetch_add(need, std::memory_order_relaxed);
+    }
+  }
+}
+// ssasr-nx (2026-11-27, the malloc follow-up's fix; the PC census: thousands of growths in ten seconds, a vector grown
+// by resize / assign gets exactly the size asked for, so the next draw a little bigger on the same pooled capture grew
+// it again, each a malloc walking newlib's bins and a free): a buffer that must grow grows to the size rounded up to
+// 'step', so a capture that grew once seldom grows again. Only capacity: the bytes written are the same.
+[[gnu::always_inline]] inline void GrowWithRoom(std::vector<u8> &v, size_t need, size_t step) {
+  if (need > v.capacity()) [[unlikely]]
+    v.reserve((need + step - 1) / step * step);
+}
+std::string GrowReport() {
+  static const char *const kNames[kGrowSites] = {"whole", "rebase", "marked", "staged", "delta", "UP vertices",
+                                                 "UP indices", "deferred vertices"};
+  std::string out = fmt::format("; capture pool (census): {} made, {} deleted, {:.1f} MB held",
+                                g_pool_new.exchange(0, std::memory_order_relaxed),
+                                g_pool_deleted.exchange(0, std::memory_order_relaxed),
+                                double(g_capture_pool.HeldBytesNow()) / 1048576.0);
+  out += "; capture buffers grown on the game thread (census):";
+  for (u32 i = 0; i < kGrowSites; ++i) {
+    const uint64_t uses = g_grow_uses[i].exchange(0, std::memory_order_relaxed);
+    const uint64_t n = g_grow_count[i].exchange(0, std::memory_order_relaxed);
+    const uint64_t bytes = g_grow_bytes[i].exchange(0, std::memory_order_relaxed);
+    if (uses)
+      out += fmt::format(" {} {} of {} ({:.0f} bytes each)", kNames[i], n, uses, n ? double(bytes) / double(n) : 0.0);
+  }
+  return out;
+}
 // ssasr-nx (2026-11-27, batch 5 N23): QueueDeferredDraw's CaptureDelta takes a big capture (under the chain's lock).
 bool g_capture_big_next = false;
 
@@ -1196,9 +1278,10 @@ bool TakeTwinCapture(u32 device_va, const DrawCall &call, DrawCapture *capture) 
   if (!device)
     return nullptr;
   ClearPending(device, device_va);
-  DrawCapture *capture = g_capture_pool.TakeBig();  // ssasr-nx (batch 5 N23): a capture holding a whole device
+  DrawCapture *capture = g_capture_pool.TakeBig(CapturePool::BigNeed::kState);  // ssasr-nx (batch 5 N23): a capture holding a whole device
   // assign() keeps a pooled capture's storage (Snapshot() made a new vector each time).
   const auto *bytes = reinterpret_cast<const u8 *>(device);
+  NoteGrow(kGrowWhole, capture->state.capacity(), d3d::kDeviceSnapshotSize);  // ssasr-nx (the malloc census)
   capture->state.assign(bytes, bytes + d3d::kDeviceSnapshotSize);
   capture->snapshot = SnapshotKind::Whole;  // banjo-nx (from sa2-nx)
   CaptureStackHeaders(bytes, capture->stack_headers);  // blur-nx (2026-11-10, port 76; its key 215)
@@ -1584,6 +1667,8 @@ inline uint64_t ChangedGroups(uint64_t dirty, const u8 *bytes, const u8 *shadow,
   // Grown only, never shrunk: resize() fills what it adds with zeros a byte at a time (seen in the console profile),
   // and nothing reads a delta capture's size (the header says what follows; HeldBytes counts the capacity).
   auto &out = capture->state;
+  NoteGrow(kGrowMarked, out.capacity(), size);  // ssasr-nx (the malloc census)
+  GrowWithRoom(out, size, 2048);
   if (out.size() < size)
     out.resize(size);
   u8 *const begin = out.data();
@@ -1711,6 +1796,8 @@ bool StagingOn() {
   for (uint64_t m = raw; m; m &= m - 1)
     __builtin_prefetch(bytes + kTouchBit.at[std::countr_zero(m)]);
   auto &out = capture->state;
+  NoteGrow(kGrowStaged, out.capacity(), std::max(size, finished_most));  // ssasr-nx (the malloc census)
+  GrowWithRoom(out, std::max(size, finished_most), 2048);
   if (out.size() < std::max(size, finished_most))
     out.resize(std::max(size, finished_most));
   u8 *const begin = out.data();
@@ -2112,19 +2199,25 @@ void FinishStagedCapture(void *arg) {
     return nullptr;
   DeltaChain &c = g_delta;
   // ssasr-nx (batch 5 N23): a Begin*Vertices draw's capture (QueueDeferredDraw) from the big ones: its vertices follow.
-  DrawCapture *capture = g_capture_big_next && ::ssasr::host50::On(::ssasr::host50::N(23)) ? g_capture_pool.TakeBig()
-                                                                                         : g_capture_pool.Take(true);
+  // ssasr-nx (2026-11-27, the malloc follow-up's fix): a rebase too (the whole device, 12,888 bytes): it took a small
+  // capture and grew it (the PC census: up to three in four of the rebases), which then went back to the big ones.
+  const bool rebase = c.device.load(std::memory_order_relaxed) != device;
+  DrawCapture *capture =
+      (g_capture_big_next || rebase) && ::ssasr::host50::On(::ssasr::host50::N(23))
+          ? g_capture_pool.TakeBig(rebase ? CapturePool::BigNeed::kState : CapturePool::BigNeed::kVertices)
+          : g_capture_pool.Take(true);
   capture->call = call;
   capture->call.up_vertices = nullptr;
   capture->call.up_indices = nullptr;
   const auto *bytes = reinterpret_cast<const u8 *>(device);
   CaptureStackHeaders(bytes, capture->stack_headers);  // blur-nx (2026-11-10, port 76; its key 215)
   const bool staging = StagingOn();  // ssasr-nx (2026-11-27, the thread batch T1): the submit worker owns the shadow
-  if (c.device.load(std::memory_order_relaxed) != device) {
+  if (rebase) {
     // The chain's first draw (or a frame's): the whole device, which the render thread takes as its own.
     for (auto &mask : device->m_Pending)
       mask = 0;
     TakeDeltaMarks(device_va);  // ssasr-nx (2026-11-26, batch 4 #2): the shadow is the whole device now
+    NoteGrow(kGrowRebase, capture->state.capacity(), d3d::kDeviceSnapshotSize);  // ssasr-nx (the malloc census)
     capture->state.assign(bytes, bytes + d3d::kDeviceSnapshotSize);
     PlaceDeltaShadow(device_va, bytes, staging);  // ssasr-nx (2026-11-27, batch 5 H3, H31, H32)
     if (staging) {  // (the thread batch T1: the worker places the shadow and copies the device in)
@@ -2210,8 +2303,10 @@ void FinishStagedCapture(void *arg) {
     h.vs = vs;
     h.ps = ps;
     std::memcpy(begin, &h, sizeof(h));
-    if (small)
+    if (small) {
+      NoteGrow(kGrowDelta, out.capacity(), size_t(to - begin));  // ssasr-nx (the malloc census)
       out.assign(begin, to);  // the capture's storage kept (a pooled vector keeps its capacity)
+    }
     capture->snapshot = SnapshotKind::Delta;
     ++c.deltas;
     c.bytes += uint64_t(to - begin);
@@ -2313,6 +2408,8 @@ std::string SnapshotDeltaReport() {
                         g_log_overflows.exchange(0, std::memory_order_relaxed),
                         g_setter_log_failed.load(std::memory_order_relaxed) ? " (OFF: a rebuilt chunk differed)" : "");
   line += render_thread::SubmitWorkerReport();
+  if (::ssasr::host50::CensusOn())  // ssasr-nx (2026-11-27, the malloc census)
+    line += GrowReport();
   if (DeltasVerifyOn()) {
     line += fmt::format("; verify: {} draws checked, {} differ", g_delta_verified.exchange(0, std::memory_order_relaxed),
                         g_delta_differ.exchange(0, std::memory_order_relaxed));
@@ -2397,10 +2494,16 @@ std::string SnapshotDeltaReport() {
     h50::Add(h50::kCaptureTicks, h50::Ticks() - capture_t0);
   if (!capture)
     return;
-  if (call.up_vertices)
+  if (call.up_vertices) {
+    NoteGrow(kGrowUpVertices, capture->vertices.capacity(), up_vertex_bytes);  // ssasr-nx (the malloc census)
+    GrowWithRoom(capture->vertices, up_vertex_bytes, 1024);
     capture->vertices.assign(call.up_vertices, call.up_vertices + up_vertex_bytes);
-  if (call.up_indices)
+  }
+  if (call.up_indices) {
+    NoteGrow(kGrowUpIndices, capture->indices.capacity(), up_index_bytes);
+    GrowWithRoom(capture->indices, up_index_bytes, 1024);
     capture->indices.assign(call.up_indices, call.up_indices + up_index_bytes);
+  }
   if (const auto *guest_device = GuestPtr<const u8>(device_va)) {
     u32 vs_word;
     std::memcpy(&vs_word, guest_device + d3d::kDeviceOffsetVertexShader, 4);
@@ -2524,6 +2627,8 @@ void FlushDeferredVertices(u32 device_va) {
     DeferredOf(device_va).fetch_sub(1, std::memory_order_acq_rel);  // blur-nx (2026-11-17)
     g_deferred_count.store(g_deferred.size(), std::memory_order_release);
   }
+  NoteGrow(kGrowDeferred, deferred.capture->vertices.capacity(), deferred.bytes);  // ssasr-nx (the malloc census)
+  GrowWithRoom(deferred.capture->vertices, deferred.bytes, 8192);
   deferred.capture->vertices.assign(deferred.scratch, deferred.scratch + deferred.bytes);
   // blur-nx (2026-11-13, #52's census): the vertex bytes the flush copies (a scratch ring could leave them in place).
   // ssasr-nx (2026-11-27, batch 5 H38): a census: a load and a store (the A57 has no LSE: a fetch_add is an exclusive

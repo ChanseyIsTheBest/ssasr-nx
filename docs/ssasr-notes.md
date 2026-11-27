@@ -1616,3 +1616,21 @@ the head null) or after the new head is stored (0x82461A24 / 0x8246179C). Nothin
 section is recursive and initialised before either pool exists (a section not initialised is left alone). The
 functions: src/title_midasm_hooks.h and src/cpu/title_midasm_hooks.cpp, the kernel's xeRtlEnterCriticalSectionAt /
 xeRtlLeaveCriticalSectionAt; the codegen template's pch includes the header.
+
+### The capture pool's churn (2026-11-27, the malloc follow-up; PC census, the console's A/B pending)
+
+The game thread's `_malloc_r` was 0.26 ms a frame with the submit worker (0.20 before). A PC census of every place the
+game thread writes a capture's buffer (queued.cpp NoteGrow / GrowReport, with ssasr_renut_host50_census) and of the
+pool (captures made, deleted, MB held) showed it is not the worker's: as many growths with it off. The pool sat at its
+32 MB byte cap (28.5-30.9 MB in five reports of six) and made and deleted 3,700-4,700 captures a report, each new one
+empty and grown again; a rebase took a small capture, or a big one holding vertices, and grew it to the whole device
+(12,888 bytes); a vector grows to exactly the size asked, so the next slightly bigger draw grew it again. Each growth on
+the console is a malloc walking newlib's bins (the heap at its race peak: 1,244 MB in use of 3,030, 14 MB of it free in
+83,568 pieces) and the old buffer's free. Three exact fixes (only where buffers live):
+- rebases and whole captures take a big capture whose state already holds a device, Begin*Vertices one with room for
+  its vertices (CapturePool::TakeBig(BigNeed), from the last eight big ones);
+- a buffer that must grow grows to the size rounded up (GrowWithRoom: 2 KB state, 1 KB UP data, 8 KB deferred vertices);
+- the pool's byte cap 96 MB (was 32).
+After them (the PC census, the worker on): 0 captures made and 3-27 deleted a report after the first, staged growths
+1-11 a report (were up to 19,882), rebases 5-31 (were 193-879), deferred vertices 3-250 (were up to 7,610); the pool
+29-85 MB. The PC guard race (li1): 360,792 draws, 0 differ; the poison race clean. loadsI carries them.
