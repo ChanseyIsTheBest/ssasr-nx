@@ -1826,3 +1826,22 @@ are 8_8_8_8 and 16_16 (no 8_8_8_8_GAMMA, the drawlog's new "guest colour format"
 - No log but the crash logs: the fixed settings already have log_level "off" and no file writer (deko3d.log is not
   opened then; stderr is kept in memory for rex_crash.log). The card's ssasr.toml must be the player file
   (app/ssasr_switch.toml), not a test toml, for the PGO training and the release.
+
+### The fixed settings were never applied (2026-11-25 to 2026-11-28)
+The first release build's console run with the player's ssasr.toml still wrote logs/renut_188.log, and its log warned
+`banjo_renderer = "native"` and `renut_gpu_backend = "d3d12"` (the code's defaults; the fixed settings say "renut" and
+"deko3d"). app/ssasr_switch_defaults.toml set banjo_renut_game_gamma twice (true near the top, 2026-11-25 f0b2c92a; the
+base's false further down). TOML refuses a key twice, the runtime loads the fixed settings before its log is up, so
+all 219 of them were dropped without a word, and every build since ran on the code's defaults wherever the card's toml
+set nothing. The console and Ryujinx runs never showed it: their test tomls (621 lines) set every key themselves.
+(The Icicle Valley section above took the applied gamma ramp for proof that the true line won; it came from the test
+toml.) Fixed: the base's line removed; app/CMakeLists.txt now parses both tomls at configure time (Python's tomllib)
+and stops on an invalid one.
+
+Against the test toml the player's settings now differ only where meant (log, stall watch, profile stacks, the
+GPU profile and the three diagnostics off; 612 / 837 lines), and in three keys the test toml never set, so every
+console run so far had their code defaults: ssasr_tags_narrow on (N18; PC guard race 301,295 draws, 0 misses; the
+console's sparse mark check turns it off at a miss), blur_renut_stack_surface_headers off (the census: 0 stack
+surfaces in 529,446 draws) and switch_perf_count_calls off (the 10 s report's call counts). The first PGO training
+(4 sessions) ran on the code's defaults, log on: set aside (builds/2026-11-28_pgo_gen/pgo-inplace_wrong_settings, the
+card's pgo_wrong_settings/) and trained again on the fixed settings.

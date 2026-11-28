@@ -1096,6 +1096,21 @@ if(REXGLUE_PLATFORM_SWITCH)
     option(KATAMARI_BUILTIN_CONFIG "Switch: the fixed settings compiled in, the player's options in katamari.toml" ON)
     if(KATAMARI_BUILTIN_CONFIG)
         # ssasr-nx: the game's own files (the macro and header names stay the base's).
+        # ssasr-nx (2026-11-28): both files parsed here, as the runtime will (Python's tomllib, strict TOML). The runtime
+        # loads the fixed settings before its log is up, so a file it refuses is refused without a word and the build
+        # runs on the code's defaults: app/ssasr_switch_defaults.toml set banjo_renut_game_gamma twice from 2026-11-25
+        # to 2026-11-28, and no build in that time had its fixed settings (the test tomls set everything themselves).
+        foreach(_ssasr_toml ssasr_switch_defaults.toml ssasr_switch.toml)
+            execute_process(
+                COMMAND "${Python3_EXECUTABLE}" -c "import sys, tomllib; tomllib.load(open(sys.argv[1], 'rb'))"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/${_ssasr_toml}"
+                RESULT_VARIABLE _ssasr_toml_result ERROR_VARIABLE _ssasr_toml_error)
+            if(NOT _ssasr_toml_result EQUAL 0)
+                message(FATAL_ERROR "app/${_ssasr_toml} is not valid TOML (the runtime would ignore all of it):
+"
+                                    "${_ssasr_toml_error}")
+            endif()
+        endforeach()
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ssasr_switch_defaults.toml" KATAMARI_BUILTIN_TEXT)
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ssasr_switch.toml" KATAMARI_PLAYER_TEXT)
         configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/katamari_builtin_config.h.in"

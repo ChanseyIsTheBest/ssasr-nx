@@ -228,7 +228,9 @@ banjo_renut_device_swizzle = true
 banjo_renut_fur_shells = 1
 banjo_renut_portrait_fur_shells = 1
 banjo_deko3d_uam_wide_rows = true
-banjo_renut_game_gamma = false
+# ssasr-nx (2026-11-28): the base's banjo_renut_game_gamma = false was here, a second time after the line near the
+# top (true, 2026-11-25): TOML refuses a key twice, so the whole of this file was refused (silently: the log is not
+# up yet) and every build since ran on the code's defaults where the card's toml set nothing.
 banjo_renut_store_cards = true
 banjo_renut_cpu_memos = true
 banjo_renut_pipeline_memo = true
