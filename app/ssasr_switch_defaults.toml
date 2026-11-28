@@ -5,7 +5,9 @@
 # ssasr-nx (2026-11-25): the picture as the Xbox 360 draws it by default (the user decides what changes it: configs in
 # dist/switch/ssasr-nx/configs):
 #   - MSAA: the base's 1 sample (msaa_level; the game's own count is the user's decision);
-#   - 720 lines in both modes (the console scales to the TV); 1080 docked is a config;
+#   - the 3D image at 612 lines handheld (1088x612) and 837 docked (1488x837; the user, 2026-11-28: "612p Handheld and
+#     836p docked or whatever is cloesest": heights are multiples of 9), the HUD and the display at 720 in both modes
+#     (the console scales to the TV); 1080 docked is a config;
 #   - no forwarder (three cores): banjo_forwarder_program_id = "" (a forwarder made by the user sets its own id).
 msaa_level = 1
 # ssasr-nx (2026-11-25, the user against console footage: "the gamma is a bit too bright compared to the real console"):
@@ -22,7 +24,7 @@ sasrt_renut_depth_restore = true
 # big flat coloured triangles were the particle batch's indices running past its vertex fetch range, now cut
 # (ssasr_oob_triangles), not the game running ahead (docs/ssasr-notes.md). Also the code's default.
 rr6_frames_ahead = 1
-banjo_renut_render_height_docked = 720
+banjo_renut_render_height_docked = 837
 banjo_renut_display_height_docked = 720
 banjo_forwarder_program_id = ""
 # SMAA (banjo_renut_smaa, on in the base) runs only after the pixel shader listed in banjo_renut_smaa_after_ps: this
@@ -217,7 +219,7 @@ banjo_renut_smaa = true
 banjo_renut_fur_shells_percent = 75
 banjo_renut_portrait_fur_shells_percent = 50
 banjo_renut_portrait_msaa_samples = 2
-banjo_renut_render_height_handheld = 720
+banjo_renut_render_height_handheld = 612
 banjo_renut_upscale_filter = 0
 banjo_renut_host_mips = false
 banjo_deko3d_async_variants = true

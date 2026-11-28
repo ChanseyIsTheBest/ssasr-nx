@@ -1,10 +1,14 @@
+<p align=center><img src="docs/icon.jpg" width=256 alt=""></p>
+
 <h1 align=center>ssasr-nx</h1>
 
 <p align=center>Sonic & SEGA All-Stars Racing (Xbox 360, title 53450815, with Title Update #2 and its DLC) on the PC and the
 Nintendo Switch, recompiled with ReXGlue and drawn by Renut's Direct3D-level renderer on deko3d.</p>
 
 > [!NOTE]
-> Work in progress (2026-11-25): a port started from
+> Version 1.0.0 (2026-11-28), by ChanseyIsTheBest. The Switch package is made from your own copy of the game, title
+> update and DLC by the web installer, [ssasr-nx-installer](https://chanseyisthebest.github.io/ssasr-nx-installer/)
+> ([its repository](https://github.com/ChanseyIsTheBest/ssasr-nx-installer)). A port started on 2026-11-25 from
 > [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base) (5e318b38, ports 1-283).
 > [docs/ssasr-notes.md](docs/ssasr-notes.md) has every finding with its evidence, [docs/progress-log.md](docs/progress-log.md)
 > what was done when. This repository holds no game files and no code generated from a game: you need your own copy of

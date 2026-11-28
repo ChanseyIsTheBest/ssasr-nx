@@ -1769,3 +1769,60 @@ of one 1280x720 frame in all, not nine (the "9 of them in a row" above counted r
 incremental resolve (copy only what the target's draws changed since its last resolve into the same texture, the
 draws' rects measured on both draw paths) was written, measured and dropped: it had nothing left to take here.
 The post target's whole resolves are two a frame (into BACF0084 / BACF00C4) and one into A300E170.
+
+## Split screen on the console (2026-11-28, 15:00-15:12; the user: "test 2 and 4 player multiplayer for visual issues and tell me their performance", then "just test 3 players")
+Driven with sys-botbase's four-pad build ("2.6-files-kill-pads": `pad N`; tools/switch_remote.py `--pad N` from
+sasrt-nx, and `detachPad` in raw's list to take the extra pads away after). The route: Multiplayer > Split Screen >
+N Player; the other players join with Start on their pads (Xbox A = Switch B by position); Race; Icicle Valley.
+- **Four players cannot be had in handheld mode:** the console's own Joy-Cons are a controller (the log: "Nintendo
+  Switch (handheld) is player 1", the virtual pads players 3, 4, 2 and 5); a 360 game has four, so the fourth pad never
+  joins, and the 4 Player screen will not start with three. Docked with the Joy-Cons off, the four pads would be 1-4.
+- **2 players** (renut_176.log 15:01:10-15:04:21): 17-28 fps, about 22 on average; GPU 31-48 ms a frame, render
+  thread 18-39 ms, 1,300-2,600 draws a frame: GPU-bound. The two views are right (each its HUD, the 1P/2P marks).
+- **3 players** (15:10:21-15:12:42): 8.5-15 fps, about 11; the render thread 35-80 ms a frame, the GPU 28-40 ms,
+  about 3,500-6,800 draws a frame (a single player's race: about 1,100): the render thread is the limit. Layout:
+  1P / 2P on top, 3P bottom left, the bottom right the game's own camera on the race leader. No corruption seen
+  (sasrt-nx's split-screen faults, the UI redirect after the first composite and the banded views, do not show).
+
+## Icicle Valley too white: the exposure read zeros (2026-11-28; the user: "Icicle valley is still too white on console vs on 360", with four shots of 360 footage)
+The game's auto exposure: its post chain ends in a luminance pyramid whose last step is an 8x8 resolve from target
+A3011070 into texture A300E170 (2D, tiled 8_8_8_8, endian 8in32, pitch 32, 4,096 bytes at CPU address FFCA5000). The
+CPU reads that memory every frame (it locks the texture once, at its creation, and reads through the pointer after) and
+sets the next frame's exposure from it. Renut keeps resolves on the host, so the CPU read zeros, took the scene for
+black and opened the exposure all the way: the snow white, the ice caves pale. A diagnostic (ssasr_diag_lum_fill, now
+removed) filled that memory with a fixed byte at each resolve into it, on the PC, Icicle Valley, the same race script:
+
+| Fill | White pixels | Mean luma |
+|---|---|---|
+| none (the zeros) | 53.0 % | 221.2 |
+| 128 | 2.3 % | 147.0 |
+| 255 | 0.3 % | 123.0 |
+
+(White: every channel >= 245, below the HUD's top bar, 16 shots.) Mid-grey looked as the 360's footage does.
+
+**The fix (draw.cpp, ssasr_resolve_readback_small, on by default):** a resolve into a small 2D 8_8_8_8 texture (at most
+16x16, at 1x, not 1x1: the 1x1 float path's own) is copied on the GPU into a readback buffer (256 bytes a row, four
+slots a frame) and, when its frame's GPU work is done (CompleteResolveReadbacksLocked, the 1x1 path's place: a frame or
+two late, nothing waits), written to the texture's guest memory in the guest's layout: the fetch constant's pitch
+(dword 0 bits 22-30, in 32 texels), tiling (bit 31, TiledOffset2D) and endian (dword 1 bits 6-7). The pyramid's targets
+are 8_8_8_8 and 16_16 (no 8_8_8_8_GAMMA, the drawlog's new "guest colour format" field), so the bytes are the ones the
+360's resolve writes. Cost: one 256-byte copy and 64 texel writes a frame.
+
+- PC (lum_fix, the same script): white 3.2 %, mean luma 180.6; the log's "small resolve readback" lines write to guest
+  1FCA6000 (FFCA5000's physical page), the texels 0x5A-0x68 (the game's real values) once in the race.
+- Console (lumR, md5 a841beac, handheld at the new 612 lines; out/console_runs/lumR_iv4, 16:31): the same lines on
+  deko3d, texels 0x57-0x68 through the race; the 30 s shot (the forest straight) has the snow's texture, a blue sky
+  and dark trees where q_gpu_c1's same shot was white, as the 360 footage's; the village start and the ice cave
+  match it too. 36 fps in the race (render thread 13 ms, GPU 27 ms a frame).
+- The console's tour menus are timing-dependent: the first launch of a new NRO is slower and one confirm is lost
+  (lumR_iv2 sat in the split-screen racer select; console_tour.sh's MODE_R picks the Select Mode rights).
+
+## Release 1.0.0 settings (2026-11-28; the user: "I want 612p Handheld and 836p docked or whatever is cloesest", "use this as the icon version 1.0.0 author ChanseyIsTheBest")
+- The 3D image at 612 lines handheld (1088x612) and 837 docked (1488x837: heights are multiples of 9, so 836 is 837),
+  the HUD and the display at 720 in both modes (ssasr_switch_defaults.toml). The in-game menu's docked list gains
+  1488x837, and both lists' reset now points at these (the docked one pointed at another game's 972).
+- The icon: the game's cover art (tools/switch/icon/ssasr_icon.jpg 256x256 for the NRO, docs/icon.jpg for the README,
+  app/icon/app.ico for the PC, the web installer's icon.png). NACP version 1.0.0, author ChanseyIsTheBest.
+- No log but the crash logs: the fixed settings already have log_level "off" and no file writer (deko3d.log is not
+  opened then; stderr is kept in memory for rex_crash.log). The card's ssasr.toml must be the player file
+  (app/ssasr_switch.toml), not a test toml, for the PGO training and the release.

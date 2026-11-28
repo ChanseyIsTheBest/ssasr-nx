@@ -52,7 +52,9 @@ RAW_ALLOWED = ('click', 'press', 'release', 'setStick', 'pixelPeek', 'getTitleID
                'configure',
                # sasrt-nx (2026-11-10): the virtual controller dropped while the console slept (presses ignored after
                # the wake); detaching makes the next press attach a new one. No memory, no files.
-               'detachController')
+               'detachController',
+               # ssasr-nx (2026-11-28): the four-pad build's extra virtual pads taken away after a split-screen test.
+               'detachPad')
 
 
 def root_of(args):
@@ -318,6 +320,14 @@ def ftp_sizes(host, remote):
 def main():
     global SD_ROOT
     args = sys.argv[1:]
+    # ssasr-nx (2026-11-28, from sasrt-nx's of 2026-11-19; the user: "test 2 and 4 player multiplayer ... sysbot base
+    # lets you connect multiple controllers"): --pad N (1-4), the virtual pad the presses go to (sys-botbase
+    # "2.6-files-kill-pads": its "pad N" command; pads 2-4 attach when first selected). Pad 1 is selected again after.
+    pad = 0
+    if '--pad' in args:
+        i = args.index('--pad')
+        pad = int(args[i + 1])
+        del args[i:i + 2]
     host = host_of(args)
     SD_ROOT = root_of(args)
     if not args:
@@ -325,6 +335,8 @@ def main():
     cmd, rest = args[0], args[1:]
     if cmd in ('shot', 'click', 'hold', 'chord', 'stick', 'title', 'version', 'heap', 'peek', 'raw'):
         b = Bot(host)
+        if pad:
+            b.send('pad %d' % pad)
         try:
             if cmd == 'shot':
                 out = rest[0] if rest else time.strftime('shot_%H%M%S.jpg')
@@ -366,6 +378,8 @@ def main():
                     sys.exit('refused: raw takes only ' + ', '.join(RAW_ALLOWED))
                 print(b.ask(' '.join(rest)))
         finally:
+            if pad and pad != 1:
+                b.send('pad 1')  # the next caller's presses go to pad 1, as before
             b.close()
     elif cmd in ('album-ls', 'album-get'):
         # sasrt-nx (2026-11-09): the Album, read only (album_path above).

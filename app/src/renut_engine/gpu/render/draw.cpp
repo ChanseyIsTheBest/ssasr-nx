@@ -2,6 +2,7 @@
  * @file    gpu/render/draw.cpp
  */
 #include "renut_engine/gpu/render/draw.h"
+#include "renut_engine/gpu/render/texture_layout.h"  // ssasr-nx (2026-11-28): TiledOffset2D (small readbacks)
 #include "renut_engine/gpu/stage_census.h"  // blur-nx (2026-11-17, the Renut audit's census)
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
 #include "renut_engine/gpu/render/smaa.h"
@@ -10388,13 +10389,14 @@ void DrawLog(const DrawCall &call, const Geometry &geometry, const ShaderRecord 
   const HostSurface *c0 = targets.color_count ? targets.colors[0] : nullptr;
   RGPU_INFO("[drawlog] frame {} draw {}: vs {:016X} ps {:016X} prim {} count {} -> {} {} inst {}{} target {}x{} fmt {} "
             "x{} depth {} dc {:08X} blend {:08X} mask {:X} a2c {} vfetch {} bytes, exports {}; colour at {:08X}, depth at "
-            "{:08X}",
+            "{:08X}, guest colour format {} key {:X}",
             frame, ordinal++, vs ? vs->hash : 0, ps ? ps->hash : 0, call.primitive, call.count,
             geometry.indexed ? "indices" : "vertices", geometry.indexed ? geometry.index_count : geometry.vertex_count,
             geometry.instance_count, call.tessellation ? " tess" : "", c0 ? c0->width : 0, c0 ? c0->height : 0,
             c0 ? int(c0->format) : -1, targets.color_count, targets.depth ? int(targets.depth->format) : -1,
             key.depth_control, key.blend_control[0], key.color_mask, key.alpha_to_coverage, sc.vertex_fetch_bytes,
-            export_count, c0 ? c0->guest_va : 0, targets.depth ? targets.depth->guest_va : 0);
+            export_count, c0 ? c0->guest_va : 0, targets.depth ? targets.depth->guest_va : 0,
+            c0 ? int((c0->color_info_word >> 16) & 0xF) : -1, key.reserved);  // ssasr-nx (2026-11-28): 1 = 8_8_8_8_GAMMA
 }
 
 #if defined(PLUME_DEKO3D)
@@ -15630,12 +15632,104 @@ std::vector<ResolveReadback> g_resolve_readbacks[kFramesInFlight];
 plume::RenderBuffer *g_resolve_readback_buffer[kFramesInFlight] = {};  // kept until exit
 uint64_t g_resolve_readbacks_done = 0;
 
+// ssasr-nx (2026-11-28, ssasr_resolve_readback_small; the user: "icicle valley is still too white on console vs on
+// 360"). The game's exposure: its luminance pyramid ends in an 8x8 resolve into texture A300E170 (tiled 8_8_8_8, 8in32,
+// at FFCA5000), whose memory the CPU reads every frame (it locks it once); Renut kept resolves on the host, so the CPU
+// read zeros, took the scene for black and opened the exposure all the way (the snow white, the tunnels pale; a PC run
+// with that memory filled with mid-grey looked as the 360's footage does). A resolve into a small 2D 8_8_8_8 texture (at
+// most 16x16, at 1x) is now also copied back to its guest memory once its frame's GPU work is done (the 1x1 float path's
+// way: a frame or two late, nothing waits), in the guest's layout (tiled or linear) and byte order.
+REXCVAR_DEFINE_BOOL(ssasr_resolve_readback_small, true, "SSASR/GPU",
+                    "A resolve into a small 8_8_8_8 texture (at most 16x16: the exposure's 8x8 luminance) is also "
+                    "copied back to guest memory when its frame's GPU work is done, where the game's CPU reads it (the "
+                    "exposure; without it Icicle Valley's snow is white). false: kept on the host only")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+struct SmallReadback {
+  u32 guest_pa, offset, width, height, desc0, desc1;
+};
+constexpr u32 kSmallReadbackStride = 16 * 256, kSmallReadbackCount = 4;  // 16 rows of 64 texels (256-byte rows)
+std::vector<SmallReadback> g_small_readbacks[kFramesInFlight];
+plume::RenderBuffer *g_small_readback_buffer[kFramesInFlight] = {};  // kept until exit
+uint64_t g_small_readbacks_done = 0;
+bool SmallReadbackDestination(const HostTexture *d) {
+  static const bool on = REXCVAR_GET(ssasr_resolve_readback_small);
+  return on && d && d->texture && d->dimension == TextureDimension::Tex2D && !d->stacked && d->width <= 16 &&
+         d->height <= 16 && !(d->width == 1 && d->height == 1) && d->guest_format == GpuTextureFormat::Fmt8_8_8_8 &&
+         d->host_format == plume::RenderFormat::R8G8B8A8_UNORM && d->scale.Factor() == 1.0f && d->base_page &&
+         !d->handed_from && !d->held_current;
+}
+void QueueSmallReadbackLocked(VideoState &s, HostTexture *dest) {
+  std::vector<SmallReadback> &list = g_small_readbacks[s.frame];
+  if (list.size() >= kSmallReadbackCount)
+    return;
+  plume::RenderBuffer *&buffer = g_small_readback_buffer[s.frame];
+  if (!buffer)
+    buffer = s.device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(kSmallReadbackStride * kSmallReadbackCount))
+                 .release();
+  if (!buffer)
+    return;
+  const u32 offset = u32(list.size()) * kSmallReadbackStride;
+  TransitionTextureLocked(dest, plume::RenderTextureLayout::COPY_SOURCE);
+  const plume::RenderBox box(0, 0, int32_t(dest->width), int32_t(dest->height));
+  s.command_list->copyTextureRegion(
+      plume::RenderTextureCopyLocation::PlacedFootprint(buffer, plume::RenderFormat::R8G8B8A8_UNORM, dest->width,
+                                                         dest->height, 1, 64, offset),
+      plume::RenderTextureCopyLocation::Subresource(dest->texture.get()), 0, 0, 0, &box);
+  TransitionTextureLocked(dest, plume::RenderTextureLayout::SHADER_READ);
+  list.push_back({dest->base_page << 12, offset, dest->width, dest->height, dest->desc[0], dest->desc[1]});
+  g_bound.framebuffer = nullptr;  // the copy ends any render pass
+}
+// Its texels into guest memory: the fetch constant's pitch (dword 0 bits 22-30, in 32 texels), tiling (bit 31) and
+// endian (dword 1 bits 6-7) as the guest would read them.
+void CompleteSmallReadbacksLocked(uint32_t slot) {
+  std::vector<SmallReadback> &list = g_small_readbacks[slot];
+  if (list.empty())
+    return;
+  plume::RenderBuffer *buffer = g_small_readback_buffer[slot];
+  const plume::RenderRange range(0, uint64_t(kSmallReadbackStride) * kSmallReadbackCount);
+  if (const auto *data = buffer ? static_cast<const u8 *>(buffer->map(0, &range)) : nullptr) {
+    for (const SmallReadback &r : list) {
+      u8 *guest = GuestPhysicalPtr<u8>(r.guest_pa);
+      const u32 pitch = std::max<u32>(((r.desc0 >> 22) & 0x1FFu) * 32u, r.width);
+      const bool tiled = (r.desc0 >> 31) != 0;
+      const u32 endian = (r.desc1 >> 6) & 3u;
+      for (u32 y = 0; guest && y < r.height; ++y) {
+        for (u32 x = 0; x < r.width; ++x) {
+          u32 v;
+          std::memcpy(&v, data + r.offset + y * 256u + x * 4u, 4);
+          switch (endian) {
+          case 1: v = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu); break;  // 8in16
+          case 2: v = __builtin_bswap32(v); break;                                // 8in32
+          case 3: v = (v << 16) | (v >> 16); break;                               // 16in32
+          default: break;
+          }
+          const u32 at = tiled ? TiledOffset2D(x, y, pitch, 2) : (y * pitch + x) * 4u;
+          std::memcpy(guest + at, &v, 4);
+        }
+      }
+      if (g_small_readbacks_done++ < 4 || (g_small_readbacks_done & 0x7FF) == 0) {
+        u32 first;
+        std::memcpy(&first, data + r.offset, 4);
+        RGPU_INFO("[renut] small resolve readback {}: {}x{} to guest {:08X} ({}, pitch {}, endian {}), texel 0 "
+                  "{:08X} (ssasr_resolve_readback_small)", g_small_readbacks_done, r.width, r.height, r.guest_pa,
+                  tiled ? "tiled" : "linear", pitch, endian, first);
+      }
+    }
+    buffer->unmap();
+  }
+  list.clear();
+}
+
 bool ReadbackDestination(const HostTexture *dest) {
   return banjo::renut_gpu::ResolveReadbackOn() && dest && dest->width == 1 && dest->height == 1 &&
          dest->host_format == plume::RenderFormat::R32_FLOAT;
 }
 
 void QueueResolveReadbackLocked(VideoState &s, HostTexture *dest, uint32_t slice, uint32_t z, u32 level) {
+  if (!slice && !z && !level && SmallReadbackDestination(dest)) {  // ssasr-nx (2026-11-28)
+    QueueSmallReadbackLocked(s, dest);
+    return;
+  }
   if (!ReadbackDestination(dest) || !dest->texture || slice || z || level || !dest->base_page)
     return;
   std::vector<ResolveReadback> &list = g_resolve_readbacks[s.frame];
@@ -15701,6 +15795,7 @@ void QueueResolveReadbackLocked(VideoState &s, HostTexture *dest, uint32_t slice
 }
 
 void CompleteResolveReadbacksLocked(uint32_t slot) {
+  CompleteSmallReadbacksLocked(slot);  // ssasr-nx (2026-11-28)
   std::vector<ResolveReadback> &list = g_resolve_readbacks[slot];
   if (list.empty())
     return;
