@@ -1762,7 +1762,10 @@ The corners' log (ssasr_diag_pingpong_cover on the PC): the nine passes of ps CA
 target A3000270 draw a rectangle from the top-left corner to x = -0.5, -0.75, -0.875 ... -0.9984 (and y the same):
 half, a quarter, an eighth ... of the size, each followed by a whole 1280x720 resolve into the same texture; ps
 6BD77851EC36F193 draws the top-left quarter. So no draw covers the resolved rect and the hand-over's take never
-happens (on the Switch the resolve was drawn later after all): ssasr_handover_pingpong is off by default. The
-replacement: between two resolves of a target into the same texture with only rectangle draws into the target
-between them (their rects bounded: the corners through the viewport, cut to the scissor), resolve only those rects
-(the rest of the texture already holds the same texels). 9 whole copies a frame become 1 and 8 small ones.
+happens (on the Switch the resolve was drawn later after all): ssasr_handover_pingpong is off by default.
+**And the resolves are small already:** the game resolves each pass's own rect (the first, 640x360 into BACF2A04,
+then 320x180 ...: a PC run's log of large resolves showed the first level only), so the pyramid copies about a third
+of one 1280x720 frame in all, not nine (the "9 of them in a row" above counted resolves, not their sizes). An
+incremental resolve (copy only what the target's draws changed since its last resolve into the same texture, the
+draws' rects measured on both draw paths) was written, measured and dropped: it had nothing left to take here.
+The post target's whole resolves are two a frame (into BACF0084 / BACF00C4) and one into A300E170.
