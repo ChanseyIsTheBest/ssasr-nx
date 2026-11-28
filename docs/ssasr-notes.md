@@ -1810,7 +1810,8 @@ are 8_8_8_8 and 16_16 (no 8_8_8_8_GAMMA, the drawlog's new "guest colour format"
 
 - PC (lum_fix, the same script): white 3.2 %, mean luma 180.6; the log's "small resolve readback" lines write to guest
   1FCA6000 (FFCA5000's physical page), the texels 0x5A-0x68 (the game's real values) once in the race.
-- Console (lumR, md5 a841beac, handheld at the new 612 lines; out/console_runs/lumR_iv4, 16:31): the same lines on
+- Console (lumR, md5 a841beac, handheld; at 720 lines after all: the fixed settings were not applied, see "The fixed
+  settings were never applied" below; out/console_runs/lumR_iv4, 16:31): the same lines on
   deko3d, texels 0x57-0x68 through the race; the 30 s shot (the forest straight) has the snow's texture, a blue sky
   and dark trees where q_gpu_c1's same shot was white, as the 360 footage's; the village start and the ice cave
   match it too. 36 fps in the race (render thread 13 ms, GPU 27 ms a frame).
@@ -1845,3 +1846,23 @@ console's sparse mark check turns it off at a miss), blur_renut_stack_surface_he
 surfaces in 529,446 draws) and switch_perf_count_calls off (the 10 s report's call counts). The first PGO training
 (4 sessions) ran on the code's defaults, log on: set aside (builds/2026-11-28_pgo_gen/pgo-inplace_wrong_settings, the
 card's pgo_wrong_settings/) and trained again on the fixed settings.
+
+### PGO + LTO for 1.0.0 (2026-11-28, 18:02-19:20; the user: "prepare the final build PGO+LTO instrumented then PGO+LTO build final build")
+- Build folders app/out/switch-pgo-gen and switch-pgo-use, configured with every project option of app/out/switch
+  (scratchpad make_pgo_bats.py read its CMakeCache.txt) plus BANJO_PGO generate / use, BANJO_SWITCH_LTO and
+  BANJO_RENUT_RELEASE_SHADERS (the copies in place: pgo-inplace/). The instrumented NRO 79.6 MB, the final 55.1 MB.
+- Training: the instrumented NRO with the player's ssasr.toml (no log: no renut_N.log appeared), the test copy of the
+  game's shader package beside it, five console races of 180 s (console_tour.sh, its Select Mode screen matched by
+  shot: Whale Lagoon, Icicle Valley, Roulette Road, Samba Studios, Curien Mansion), each closed from HOME. Five streams
+  merged (tools/pgo_merge.py --all --gen-build): 502 .gcda files in pgo-inplace/.
+- ninja does not track the .gcda files: the use folder was built clean (929 compiles; a build without the clean
+  recompiled 5 objects and kept the earlier profile). No coverage-mismatch or missing-profile line.
+- Three shaders the game makes at run time, captured by PC runs after the Switch translation of 2026-11-25
+  (ps_bbb776fbd456b98f, ps_c3a6e4cc1cb6825f, vs_88c9ca73cb72b2c2), are now in the Switch shader table and built into
+  the release NRO (11 run-time shaders; tools/make_release.py stopped on them). Translated with switch_shaders.ps1's
+  steps on a dump of those three and five controls (the controls' GLSL byte for byte as the full run's); the table
+  otherwise unchanged (6,317 entries the same, 3 added).
+- Console, Icicle Valley, the final NRO (md5 24b1e040): with the player's toml no log file; with the test toml (log on,
+  the fixed settings' 612 lines): 38.2 fps over eight 10 s reports (render thread 9.7 ms, GPU 26.2 ms a frame) where
+  lumR (no PGO, 720 lines: the fixed settings were not applied then) had 30.5 (15.1 ms, 33.0 ms). The render thread's
+  -36 % is PGO + LTO (the first cycle's NRO at 720 lines measured the same: 15.1 -> 9.6 ms), the GPU's -21 % the 612 lines.
