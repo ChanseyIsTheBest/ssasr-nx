@@ -776,6 +776,10 @@ namespace plume {
             if (const Deko3DTexture *t = set->imageTextures[id]) {
                 t->sampledEpoch = g_deko3dTexDropEpoch.load(std::memory_order_relaxed);
                 t->usedWaitEpoch = g_deko3dWaitEpoch.load(std::memory_order_relaxed);
+                if (const Deko3DTexture *of = t->aliasOf) {  // ssasr-nx (2026-11-28, Deko3DRowAlias): its memory's own
+                    of->sampledEpoch = t->sampledEpoch;
+                    of->usedWaitEpoch = t->usedWaitEpoch;
+                }
             }
         }
     }

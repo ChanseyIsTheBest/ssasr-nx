@@ -18,11 +18,10 @@ banjo_renut_game_gamma = true
 # showed through the stands' roofs as faint vertical stripes. Needs the console's 8-bit post buffers (the "Game"
 # post-process precision below in the dist tomls; a 16-bit copy is no candidate).
 sasrt_renut_depth_restore = true
-# ssasr-nx (2026-11-28, the user: "we will make frames ahead 0 by default"): the game waits at its Swap until the render
-# thread has done the frame. With 1 it rewrites a particle batch's vertices before the render thread reads them: big
-# flat coloured triangles over the screen and GPU stalls at Thunder Deck's and Whale Lagoon's intros
-# (docs/ssasr-notes.md, "Icicle Valley: the white and the coloured wedges"). Also the code's default now.
-rr6_frames_ahead = 0
+# ssasr-nx (2026-11-28): one frame ahead again (the user: "frames ahead 0 has costs lets try and fix it without"): the
+# big flat coloured triangles were the particle batch's indices running past its vertex fetch range, now cut
+# (ssasr_oob_triangles), not the game running ahead (docs/ssasr-notes.md). Also the code's default.
+rr6_frames_ahead = 1
 banjo_renut_render_height_docked = 720
 banjo_renut_display_height_docked = 720
 banjo_forwarder_program_id = ""

@@ -44,6 +44,13 @@ struct DepthImage {
     uint32_t slot = UINT32_MAX;
   };
   std::vector<View> views;
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): the views of its row alias (plume::Deko3DRowAlias), for a destination
+  // with fewer rows than the image; they go with the image as 'views' do.
+  std::vector<View> row_views;
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): HostSurface::pp_strip of the image when it left its target (a held
+  // image is not written), and its rect.
+  uint64_t pp_strip = 0;
+  plume::RenderRect pp_strip_rect{};
   // The target it was made for or last taken from: a surface takes it back only when these are its own.
   uint32_t host_width = 0, host_height = 0;
   plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
@@ -127,6 +134,12 @@ struct HostSurface {
   // used its stencil (a draw with the stencil test, a stencil clear): a clear of the depth alone hands the image over
   // only when nothing has. A stencil nothing writes is undefined either way (a depth resolve's words read it as is).
   std::vector<DepthImage::View> handover_views;
+  std::vector<DepthImage::View> handover_row_views;  // ssasr-nx (2026-11-28): DepthImage::row_views of the target's image
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): what its image holds outside pp_strip_rect: a whole clear's colour as a
+  // token (0: not known), true while 'writes' is still pp_strip_writes (any write not accounted for ends it).
+  uint64_t pp_strip = 0;
+  plume::RenderRect pp_strip_rect{};
+  uint64_t pp_strip_writes = 0;
   uint32_t handed = 0;
   bool stencil_used = false;
   // banjo-nx (2026-10-28, banjo_renut_clear_repeat; from sa2-nx's sa2_renut_clear_repeat, credit sa2-nx; render/draw.cpp

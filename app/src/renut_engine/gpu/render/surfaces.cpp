@@ -256,6 +256,7 @@ void RetireTarget(HostSurface &surface) {
   if (surface.handed)  // kameo-nx (2026-11-03): colour targets too (banjo_deko3d_color_handover)
     DepthHandOverBeforeRetireLocked(&surface);  // banjo-nx (2026-10-19, banjo_deko3d_depth_handover)
   FreeDepthViews(surface.handover_views);
+  FreeDepthViews(surface.handover_row_views);  // ssasr-nx (2026-11-28, ssasr_handover_pingpong)
   surface.stencil_used = false;
   ++g_surface_epoch;
   ForgetFramebuffers(&surface);
@@ -1991,6 +1992,7 @@ void SwapDepthImageLocked(HostSurface &surface, DepthImage &image) {
   std::swap(surface.stencil_view, image.stencil_view);
   std::swap(surface.stencil_slot, image.stencil_slot);
   std::swap(surface.handover_views, image.views);
+  std::swap(surface.handover_row_views, image.row_views);  // ssasr-nx (2026-11-28, ssasr_handover_pingpong)
   image.host_width = surface.scale.Size(surface.width);
   image.host_height = surface.scale.Size(surface.height);
   image.format = surface.format;
@@ -2038,6 +2040,7 @@ void RetireDepthImageLocked(DepthImage &image) {
     }
   }
   FreeDepthViews(image.views);
+  FreeDepthViews(image.row_views);  // ssasr-nx (2026-11-28, ssasr_handover_pingpong)
   if (image.sample_slot != UINT32_MAX && image.sample_slot != kInvalidDescriptor)
     Video::FreeTextureSlotLocked(image.sample_slot);
   image.sample_slot = UINT32_MAX;

@@ -819,6 +819,72 @@ namespace plume {
         }
     }
 
+    // ssasr-nx (2026-11-28, ssasr_handover_pingpong): see plume_deko3d.h. The layout maker as the constructor fills it for
+    // a 2D single-sampled colour image of one level, at the alias's height; the image over the source's memory block and
+    // offset. deko3d lays a block-linear image out in blocks of 16 GOBs (128 rows) for both heights here (tileSizeFix leaves
+    // either alone: neither image is short enough to shrink its tiles), so row r of the alias is row r of the source.
+    RenderTexture *Deko3DRowAlias(const RenderTexture *source, uint32_t rows) {
+        const auto *src = static_cast<const Deko3DTexture *>(source);
+        if (!src || !src->valid || src->aliasOf || src->type != DkImageType_2D)
+            return nullptr;
+        const RenderTextureDesc &d = src->desc;
+        if ((d.flags & RenderTextureFlag::DEPTH_TARGET) || d.multisampling.sampleCount > RenderSampleCount::COUNT_1 ||
+            d.mipLevels > 1 || d.arraySize > 1 || rows >= d.height)
+            return nullptr;
+        if (src->rowAlias && src->rowAliasRows == rows)
+            return src->rowAlias.get();
+        if (rows < 256 || (rows + 127) / 128 != (d.height + 127) / 128)
+            return nullptr;
+        auto maker = [&](uint32_t height, DkImageLayout &layout) {
+            DkImageLayoutMaker m;
+            dkImageLayoutMakerDefaults(&m, src->device->dk);
+            m.type = DkImageType_2D;
+            m.format = src->format;
+            m.msMode = DkMsMode_1x;
+            m.dimensions[0] = std::max<uint32_t>(d.width, 1);
+            m.dimensions[1] = height;
+            m.dimensions[2] = 0;
+            m.mipLevels = 1;
+            uint32_t flags = 0;
+            if (d.flags & RenderTextureFlag::RENDER_TARGET) {
+                flags |= DkImageFlags_UsageRender;
+                if (src->compressed)
+                    flags |= DkImageFlags_HwCompression;
+            }
+            if (d.flags & (RenderTextureFlag::UNORDERED_ACCESS | RenderTextureFlag::STORAGE))
+                flags |= DkImageFlags_UsageLoadStore;
+            if (canUse2DEngine(src->format))
+                flags |= DkImageFlags_Usage2DEngine;
+            m.flags = flags;
+            tileSizeFix(m, height);
+            dkImageLayoutInitialize(&layout, &m);
+            return m.flags & DkImageFlags_CustomTileSize;
+        };
+        DkImageLayout whole{}, part{};
+        // Neither height may have had its tiles shrunk (the same 16-GOB tiles), and the alias may not reach past the source.
+        if (maker(d.height, whole) || maker(rows, part))
+            return nullptr;
+        if (dkImageLayoutGetSize(&whole) != dkImageLayoutGetSize(&src->layout) ||
+            dkImageLayoutGetAlignment(&whole) != dkImageLayoutGetAlignment(&src->layout) ||
+            dkImageLayoutGetSize(&part) > dkImageLayoutGetSize(&whole) ||
+            dkImageLayoutGetAlignment(&part) != dkImageLayoutGetAlignment(&whole))
+            return nullptr;
+        auto t = std::make_unique<Deko3DTexture>(src->device);
+        t->desc = d;
+        t->desc.height = rows;
+        t->layout = part;
+        t->format = src->format;
+        t->type = DkImageType_2D;
+        t->ownsMemory = false;
+        t->compressed = src->compressed;
+        t->aliasOf = src;
+        dkImageInitialize(&t->image, &t->layout, src->alloc.block, src->alloc.offset);
+        t->valid = true;
+        src->rowAlias = std::move(t);
+        src->rowAliasRows = rows;
+        return src->rowAlias.get();
+    }
+
     DkImageView Deko3DTexture::defaultView() const {
         DkImageView v;
         dkImageViewDefaults(&v, &image);

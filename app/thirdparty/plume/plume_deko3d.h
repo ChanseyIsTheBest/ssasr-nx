@@ -183,6 +183,12 @@ namespace plume {
         // writes depth or stencil, a clear, a copy, upload, blit or resolve into it), cleared by dkCmdBufResolveDepthValues
         // on it; kept in the order the lists are recorded (the order the GPU runs them).
         mutable bool depthUnresolved = true;
+        // ssasr-nx (2026-11-28, Deko3DRowAlias; ssasr_handover_pingpong): a texture over this one's first rows, owned here
+        // (gone with this texture's memory), and in an alias the texture it is over: sampling an alias marks that one too
+        // (markSampled), so a write to it waits for the alias's reads.
+        mutable std::unique_ptr<Deko3DTexture> rowAlias;
+        mutable uint32_t rowAliasRows = 0;
+        const Deko3DTexture *aliasOf = nullptr;
 
         Deko3DTexture(Deko3DDevice *device, const RenderTextureDesc &desc);
         Deko3DTexture(Deko3DDevice *device) : device(device) {} // swapchain images
@@ -978,6 +984,12 @@ namespace plume {
     };
 
     std::unique_ptr<RenderInterface> CreateDeko3DInterface();
+
+    // ssasr-nx (2026-11-28, ssasr_handover_pingpong): a texture over the first 'rows' rows of 'source' (a 2D colour image,
+    // one level, one layer, single-sampled), with the layout 'source' has for those rows: the same memory, the same bytes.
+    // Owned by 'source' (made once per row count, destroyed with it). Null when the layouts could differ (both heights at
+    // least 256 rows and the same count of 128-row blocks: deko3d's 16-GOB tiles for both, the same pitch).
+    RenderTexture *Deko3DRowAlias(const RenderTexture *source, uint32_t rows);
 
     // vivapinata-nx (2026-11-12, diagnostic: renut_gpu_profile_counters): a hardware counter (a DkCounter) reported into
     // a query pool's entry 'index' (16 bytes an entry; the report of a counter is its 64-bit value, then the time), and

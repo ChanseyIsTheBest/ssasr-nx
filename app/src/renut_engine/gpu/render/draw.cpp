@@ -2324,6 +2324,40 @@ inline bool HandOverSourceIsDrawTarget(const HostSurface *source) {
   return false;
 }
 void DepthHandOverBeforeBindLocked(HostSurface *surface, const plume::RenderRect *clear_rect, u32 clear_flags);
+// ssasr-nx (2026-11-28, ssasr_handover_pingpong): DepthHandOverBeforeBindLocked's 'clear_rect' is a draw's proven cover.
+constexpr u32 kPingPongCoverFlag = 0x80000000u;
+extern uint64_t g_pingpong[6];
+bool SsasrPingPongOn();
+void PingPongReport();
+// The draw being recorded writes every pixel of g_pp_cover_rect (guest pixels) of g_pp_cover_surface, and only there.
+HostSurface *g_pp_cover_surface = nullptr;
+plume::RenderRect g_pp_cover_rect{};
+// 'r' inside 'c'; an empty 'r' (a whole clear's token: the same everywhere) is inside any rect.
+inline bool PingPongWithin(const plume::RenderRect &r, const plume::RenderRect &c) {
+  return r.right <= r.left || r.bottom <= r.top ||
+         (c.left <= r.left && r.right <= c.right && c.top <= r.top && r.bottom <= c.bottom);
+}
+// A whole clear's colour as a token (the same colour, the same token; never 0).
+uint64_t PingPongClearToken(const float color[4]) {
+  static std::vector<std::array<uint32_t, 4>> seen;
+  std::array<uint32_t, 4> k;
+  std::memcpy(k.data(), color, sizeof(k));
+  for (size_t i = 0; i < seen.size(); ++i)
+    if (seen[i] == k)
+      return 0x8000000000000000ull | (i + 1);
+  if (seen.size() >= 4096)
+    return 0;
+  seen.push_back(k);
+  return 0x8000000000000000ull | seen.size();
+}
+// A draw's write of colour target 'c' accounted for: inside the proven cover only, the token stays (its rect the cover).
+inline void PingPongNoteDrawWrite(HostSurface *c) {
+  if (c == g_pp_cover_surface && c->pp_strip && c->pp_strip_writes + 1 == c->writes &&
+      PingPongWithin(c->pp_strip_rect, g_pp_cover_rect)) {
+    c->pp_strip_writes = c->writes;
+    c->pp_strip_rect = g_pp_cover_rect;
+  }
+}
 // banjo-nx (2026-10-28, GPU block, diagnostic): why the next MaterialiseLocked draws (the hand-over line's causes): 7 a
 // bind for a draw writing depth or stencil, 8 a draw sampling it with its target bound, 9 other.
 int g_materialise_cause = 9;
@@ -2333,7 +2367,10 @@ int g_materialise_cause = 9;
 // gets that resolve drawn now, so the texture is its own by the time the draw binds it and no answer kept from an earlier
 // draw can name the image the draw is about to write. Otherwise a depth target's image can be sampled while it is only
 // tested. The same words as FastDrawLocked's and the full path's depth writes (the raw device's: a superset of the key's).
-[[gnu::always_inline]] inline void HandOverBeforeDrawLocked(const Targets &t, u32 depth_control, u32 stencil_ref_mask) {
+// ssasr-nx (2026-11-28, ssasr_handover_pingpong): 'cover', when not null, a rect (guest pixels) the draw writes every pixel
+// of (PingPongCoverLocked; its one colour target): the image is taken, not drawn from.
+[[gnu::always_inline]] inline void HandOverBeforeDrawLocked(const Targets &t, u32 depth_control, u32 stencil_ref_mask,
+                                                            const plume::RenderRect *cover = nullptr) {
   const bool writes = ((depth_control & 2) && (depth_control & 4)) ||
                       ((depth_control & 1) && ((stencil_ref_mask >> 16) & 0xFF) != 0);
   const bool sampled = banjo::renut_gpu::DepthHandOverSampledOn();
@@ -2341,7 +2378,12 @@ int g_materialise_cause = 9;
   for (uint32_t i = 0; i < t.color_count; ++i) {
     if (t.colors[i]->handed) [[unlikely]] {
       g_materialise_cause = 7;
-      DepthHandOverBeforeBindLocked(t.colors[i], nullptr, 0);
+      if (cover) {
+        DepthHandOverBeforeBindLocked(t.colors[i], cover, 1u | kPingPongCoverFlag);
+      } else {
+        ++g_pingpong[4];  // diagnostic: a handed colour target drawn into without a proven cover
+        DepthHandOverBeforeBindLocked(t.colors[i], nullptr, 0);
+      }
       g_materialise_cause = 9;
     }
   }
@@ -11630,6 +11672,10 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
       DropSmallerDepth(device, gathered, vs->hash, device_ps ? device_ps->hash : 0);
   }
   const Targets &targets = targets_changed ? gathered : f.targets;
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): a colour target holding a resolve left in its image goes the full way,
+  // whose HandOverBeforeDrawLocked may take the image at a covering draw (here BindTargets would draw the resolve).
+  if (targets.color_count && targets.colors[0] && targets.colors[0]->handed && SsasrPingPongOn()) [[unlikely]]
+    return FastMiss(kFastSpecial);
   // sasrt-nx (2026-10-29): the EDRAM depth restore (GatherTargets does it for gathered targets) for kept ones too, when another
   // writer (a clear, a resolve, a draw of DrawStateLocked) moved the write sequence since.
   if (!targets_changed && targets.depth && g_surface_write_seq != f.sasrt_write_seq && banjo::renut_gpu::DepthRestoreOn()) {
@@ -12471,7 +12517,7 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
   }
   for (u32 i = 0; i < targets.color_count && i < f.kp_hot.color_count; ++i)
     if ((f.kp_hot.color_mask >> (4 * i)) & 0xF) {
-      ++targets.colors[i]->writes;
+      ++targets.colors[i]->writes;  // (a fast draw is never a ping-pong cover: its write ends the target's strip token)
       targets.colors[i]->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
       targets.colors[i]->blur_draw_seq = g_surface_write_seq;  // blur-nx (2026-11-10, port 76; its key 216)
       g_blur_color_write_last = g_surface_write_seq;  // blur-nx (2026-11-11, port 76; its key 220)
@@ -13883,7 +13929,238 @@ void NoteRttDrawLocked(const GuestDevice &device, const DrawCall &call, const Ge
   g_rtt_now.push_back(h);
 }
 
+REXCVAR_DEFINE_BOOL(ssasr_diag_pingpong_cover, false, "SSASR/Diagnostics",
+                    "Diagnostic: ssasr_handover_pingpong's cover proof run for every draw of the full-screen vertex "
+                    "shader on any back end, counted and the first successes logged, without acting on it")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// ssasr-nx (2026-11-28, diagnostic): why PingPongCoverLocked said no (0 shader / primitive / targets, 1 a kill, 2 the
+// alpha test or A2C, 3 depth or stencil, 4 blend or mask, 5 user clip, 6 the position element, 7 the stream, 8 the corners,
+// 9 the viewport).
+uint64_t g_pp_why[10] = {};
+inline bool PingPongWhy(int n) {
+  ++g_pp_why[n];
+  return false;
+}
+
+// ssasr-nx (2026-11-28, ssasr_handover_pingpong): the rect (guest pixels) of its one colour target this draw writes
+// every pixel of, when that is provable, and nothing outside it: the game's full-screen pass, a rectangle list of three
+// corners at exactly -1 and 1 in clip space through vertex shader A2FA447B39FB3C75 (its position is the stream's x, y with
+// z 0 and w 1, the screen-space epilogue off); each covered pixel written with what the pixel shader computes and nothing
+// else (no kill, no alpha test, no alpha to coverage, the blend ONE / ZERO, all four channels written, no depth or stencil
+// test that can fail, no user clip plane). The rect: the viewport's pixels by their centres, the top and left edges
+// inclusive (the rasterizer's top-left rule; 1x only), cut to the scissor and the target. False: anything else.
+bool PingPongCoverLocked(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs, const ShaderRecord *ps,
+                         const VertexDeclarationRecord *declaration, const u32 *shader_strides, const Targets &t,
+                         plume::RenderRect &cover) {
+  constexpr uint64_t kFullScreenVs = 0xA2FA447B39FB3C75ull;
+  // (The game draws its rectangle from memory it passes with the call, DrawPrimitiveUP: GetStreamSource gives the copy taken
+  // at the call, which is what the GPU reads.)
+  if (vs.hash != kFullScreenVs || call.primitive != kRectangleList || call.indexed || call.count != 3 ||
+      call.tessellation || t.color_count != 1 || !t.colors[0] || t.colors[0]->depth ||
+      t.colors[0]->samples != plume::RenderSampleCount::COUNT_1 || t.colors[0]->scale.Factor() != 1.0f || !declaration) {
+    static u32 logged = 0;  // diagnostic: the first refusals of the full-screen shader, with what the test compared
+    if (vs.hash == kFullScreenVs && LogLimited(logged, 12))
+      RGPU_INFO("[renut] post ping-pong: cover refused: vs {:016X} prim {} indexed {} count {} tess {} colours {} depth {} "
+                "samples {} scale {} declaration {}", vs.hash, call.primitive, call.indexed, call.count,
+                call.tessellation, t.color_count, t.color_count && t.colors[0] ? t.colors[0]->depth : false,
+                t.color_count && t.colors[0] ? int(t.colors[0]->samples) : -1,
+                t.color_count && t.colors[0] ? t.colors[0]->scale.Factor() : 0.0f, declaration != nullptr);
+    return PingPongWhy(0);
+  }
+  if (!ps || !ps->entry || (ps->entry->shaderFlags & kShaderFlagPixelKill))
+    return PingPongWhy(1);
+  const d3d::Device &dev = device.dev();
+  const d3d::ControlPacket &cp = dev.m_ControlPacket;
+  const u32 color_control = u32(cp.ColorControl);
+  if (((color_control & 8u) && (color_control & 7u) != 7u) || ((color_control >> 4) & 1u))
+    return PingPongWhy(2);  // an alpha test that can fail, or alpha to coverage
+  const u32 dc = u32(cp.DepthControl);
+  if (t.depth && ((dc & 1u) || ((dc & 2u) && ((dc >> 4) & 7u) != 7u)))
+    return PingPongWhy(3);  // a stencil test, or a depth test that can fail
+  if ((u32(cp.BlendControl0) & 0x1FFF1FFFu) != 0x00010001u || (u32(dev.m_ValuesPacket.ColorMask) & 0xFu) != 0xFu)
+    return PingPongWhy(4);
+  if (u32(cp.ClipControl) & 0x3Fu)
+    return PingPongWhy(5);  // user clip planes
+  // POSITION0: stream 0's first element, two floats or more read as x, y.
+  const HostVertexStream &hs = declaration->layout.streams[0];
+  const HostVertexElement *pos = nullptr;
+  for (const HostVertexElement &e : hs.elements)
+    if (e.usage == 0 && e.usage_index == 0)
+      pos = &e;
+  if (!pos || pos->guest_offset != 0 || !(pos->type.format == 37 || pos->type.format == 57 || pos->type.format == 38) ||
+      pos->type.swizzle[0] != 0 || pos->type.swizzle[1] != 1)
+    return PingPongWhy(6);
+  const StreamSource src = GetStreamSource(device, call, vs, shader_strides, 0);
+  if (!src.data || src.held || src.endian != 2 || src.stride < 8 || call.start_vertex + 3 > src.vertex_count)
+    return PingPongWhy(7);
+  bool corner[2][2] = {};
+  for (u32 i = 0; i < 3; ++i) {
+    const u8 *v = src.data + size_t(call.start_vertex + i) * src.stride;
+    const u32 xw = (u32(v[0]) << 24) | (u32(v[1]) << 16) | (u32(v[2]) << 8) | v[3];
+    const u32 yw = (u32(v[4]) << 24) | (u32(v[5]) << 16) | (u32(v[6]) << 8) | v[7];
+    const float x = std::bit_cast<float>(xw), y = std::bit_cast<float>(yw);
+    if ((x != -1.0f && x != 1.0f) || (y != -1.0f && y != 1.0f)) {
+      // ssasr-nx (2026-11-28, diagnostic): the corners the game drew instead (the post passes' refusals: item 3).
+      static u32 corner_logged = 0;
+      if (LogLimited(corner_logged, 16)) {
+        float c[6] = {};
+        for (u32 k = 0; k < 3; ++k) {
+          const u8 *w = src.data + size_t(call.start_vertex + k) * src.stride;
+          c[k * 2] = std::bit_cast<float>((u32(w[0]) << 24) | (u32(w[1]) << 16) | (u32(w[2]) << 8) | w[3]);
+          c[k * 2 + 1] = std::bit_cast<float>((u32(w[4]) << 24) | (u32(w[5]) << 16) | (u32(w[6]) << 8) | w[7]);
+        }
+        RGPU_INFO("[renut] post ping-pong: corners refused: ps {:016X} into {}x{} ({:08X}), stride {}: ({:.6f}, {:.6f}) "
+                  "({:.6f}, {:.6f}) ({:.6f}, {:.6f})", ps ? ps->hash : 0, t.colors[0]->width, t.colors[0]->height,
+                  t.colors[0]->guest_va, src.stride, c[0], c[1], c[2], c[3], c[4], c[5]);
+      }
+      return PingPongWhy(8);
+    }
+    if (corner[x > 0.0f][y > 0.0f])
+      return PingPongWhy(8);  // three distinct corners of the square
+    corner[x > 0.0f][y > 0.0f] = true;
+  }
+  const ViewportState vp = ComputeViewport(device, t);
+  if (vp.screen_space || vp.pixel_origin[0] != 0.0f || vp.pixel_origin[1] != 0.0f || !(vp.viewport.width > 0.0f) ||
+      !(vp.viewport.height > 0.0f))
+    return PingPongWhy(9);
+  const float x0 = vp.viewport.x, y0 = vp.viewport.y;
+  const float x1 = x0 + vp.viewport.width, y1 = y0 + vp.viewport.height;
+  int32_t l = int32_t(std::ceil(x0 - 0.5f)), r = int32_t(std::ceil(x1 - 0.5f));
+  int32_t tp = int32_t(std::ceil(y0 - 0.5f)), b = int32_t(std::ceil(y1 - 0.5f));
+  l = std::max(l, vp.scissor.left);
+  tp = std::max(tp, vp.scissor.top);
+  r = std::min(r, vp.scissor.right);
+  b = std::min(b, vp.scissor.bottom);
+  l = std::max(l, 0);
+  tp = std::max(tp, 0);
+  r = std::min(r, int32_t(t.colors[0]->width));
+  b = std::min(b, int32_t(t.colors[0]->height));
+  if (r <= l || b <= tp)
+    return PingPongWhy(9);
+  cover = plume::RenderRect(l, tp, r, b);
+  return true;
+}
+
+bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay);
+
+// ssasr-nx (2026-11-28, ssasr_oob_triangles; the wedges, the user: "frames ahead 0 has costs lets try and fix it
+// without"). The particle batch (vs 96727A5250534911) draws a fixed list of 41040 indices (6840 quads) over a vertex
+// buffer whose fetch constant covers only the live particles (943 vertices in Icicle Valley's countdown). The 360's
+// vertex fetch returns zeros past the fetch constant's size, so the quads past it collapse to nothing; Renut converts
+// only the vertices the fetch constant covers, and the GPU read the rest from whatever followed them in the upload ring
+// (another draw's data, or not yet cleaned memory: hence timing, frames ahead, RenderDoc): big flat coloured triangles,
+// and on the console GPU stalls of up to half a second at Thunder Deck's and Whale Lagoon's intros. Here an indexed
+// triangle list whose indices run past its stream 0's fetch range is drawn up to its first triangle that does (its
+// triangles after that are the 360's collapsed ones: the batch's live quads come first). A list's last triangle is
+// read first (three indices a draw); only when it runs past the range are the rest read, for the first that does.
+REXCVAR_DEFINE_BOOL(ssasr_oob_triangles, true, "SSASR/GPU",
+                    "An indexed triangle list whose indices run past its vertex buffer's fetch range (the particle "
+                    "batch: 41040 indices over the live particles' vertices) drawn up to its first triangle that does, "
+                    "as the 360's zero fetches leave it; false: drawn whole, the GPU reading past the converted "
+                    "vertices (the big coloured triangles)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+namespace {
+uint64_t g_oob_draws = 0, g_oob_dropped = 0, g_oob_empty = 0;
+void OobReport() {  // (when a cut is made: the 10 s line)
+  static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  const auto now = std::chrono::steady_clock::now();
+  if (now < next)
+    return;
+  next = now + std::chrono::seconds(10);
+  RGPU_INFO("[renut] ssasr_oob_triangles: {} draws cut, {} triangles past their fetch range not drawn, {} draws with "
+            "none left", g_oob_draws, g_oob_dropped, g_oob_empty);
+  g_oob_draws = g_oob_dropped = g_oob_empty = 0;
+}
+// The count of an indexed triangle list's indices up to its first triangle reading past stream 0's fetch range; the
+// call's own count when none does or when that cannot be told.
+u32 OobTriangleCount(const u8 *device_state, const DrawCall &call) {
+  if (!call.indexed || call.up_indices || call.up_vertices || call.tessellation || call.primitive != kTriangleList ||
+      call.count < 6)
+    return call.count;
+  const GuestDevice device(device_state);
+  const u32 at = u32(offsetof(d3d::Device, m_Constants)) + (d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(0)) * 8;
+  const u32 w1 = device.U32(at + 4);
+  const u32 stride = u32(device.U8(d3d::kDeviceOffsetStreamStrides)) * 4;
+  const u32 size = w1 & 0x3FFFFFCu;
+  if (!stride || !size)
+    return call.count;
+  const u32 limit = size / stride;  // stream 0's vertices
+  const auto *ib = GuestPtr<const d3d::IndexBuffer>(device.U32(d3d::kDeviceOffsetIndexBuffer));
+  if (!ib)
+    return call.count;
+  const u32 common = ib->resource.Common;
+  const bool is32 = (common & d3d::kIndexBufferCommon32Bit) != 0;
+  const u32 endian = d3d::IndexBufferEndian(common);
+  const u32 isz = is32 ? 4u : 2u;
+  if (call.start_index > u32(ib->Size) / isz || call.count > u32(ib->Size) / isz - call.start_index)
+    return call.count;
+  const u8 *src = AddressPtr(ib->Address);
+  if (!src || (is32 ? endian != 2u : endian != 1u))  // (big-endian lists only: the batch's)
+    return call.count;
+  src += size_t(call.start_index) * isz;
+  const int64_t base = call.base_vertex;
+  const u32 triangles = call.count / 3;
+  auto index = [src, is32](u32 i) {
+    if (is32) {
+      u32 v;
+      std::memcpy(&v, src + size_t(i) * 4, 4);
+      return __builtin_bswap32(v);
+    }
+    uint16_t h;
+    std::memcpy(&h, src + size_t(i) * 2, 2);
+    return u32(__builtin_bswap16(h));
+  };
+  // The last triangle first (the batch's dead quads are at its end): in range, the list is drawn as it is (no scan).
+  {
+    bool out = false;
+    for (u32 k = 0; k < 3; ++k) {
+      const int64_t vertex = base + int64_t(index((triangles - 1) * 3 + k));
+      out |= vertex < 0 || vertex >= int64_t(limit);
+    }
+    if (!out) [[likely]]
+      return call.count;
+  }
+  for (u32 t = 0; t < triangles; ++t) {
+    for (u32 k = 0; k < 3; ++k) {
+      u32 v;
+      if (is32) {
+        std::memcpy(&v, src + (size_t(t) * 3 + k) * 4, 4);
+        v = __builtin_bswap32(v);
+      } else {
+        uint16_t h;
+        std::memcpy(&h, src + (size_t(t) * 3 + k) * 2, 2);
+        v = __builtin_bswap16(h);
+      }
+      const int64_t vertex = base + int64_t(v);
+      if (vertex < 0 || vertex >= int64_t(limit))
+        return t * 3;
+    }
+  }
+  return call.count;
+}
+}  // namespace
+
 bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {
+  static const bool oob_on = REXCVAR_GET(ssasr_oob_triangles);
+  if (oob_on && call.indexed && call.count >= 6 && !call.up_indices) [[unlikely]] {
+    const u32 count = OobTriangleCount(device_state, call);
+    if (count != call.count) {
+      ++g_oob_draws;
+      g_oob_dropped += (call.count - count) / 3;
+      OobReport();
+      if (!count) {
+        ++g_oob_empty;
+        return true;  // (every triangle past the range: nothing the 360 would draw)
+      }
+      DrawCall clamped = call;
+      clamped.count = count;
+      return DrawStateLockedInner(device_state, clamped, replay);
+    }
+  }
+  return DrawStateLockedInner(device_state, call, replay);
+}
+
+bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {
   ::renut::gpu::census::Scope census_scope(::renut::gpu::census::kDrawState);  // blur-nx (2026-11-17)
   if (TileTwinsDiagOn()) [[unlikely]]  // banjo-nx (2026-11-23): before the fast path, every draw
     NoteAnyTwin(device_state, call, replay);
@@ -14329,8 +14606,32 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   const u32 texture_mask =
       (vs->entry ? vs->entry->textureFetchMask : 0) | (ps && ps->entry ? ps->entry->textureFetchMask : 0);
   g_fetch_3d_mask = Fetch3DMaskOf(vs, ps);  // kameo-nx (2026-11-03)
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): a draw into a target holding a resolve, or whose outside-the-rect
+  // token still holds, looked at for a proven cover (the take below; the token kept by the write).
+  plume::RenderRect pp_cover;
+  HostSurface *const pp_target = targets.color_count == 1 ? targets.colors[0] : nullptr;
+  const bool pp_covers = pp_target &&
+                         (pp_target->handed || (pp_target->pp_strip && pp_target->pp_strip_writes == pp_target->writes)) &&
+                         SsasrPingPongOn() &&
+                         PingPongCoverLocked(device, call, *vs, ps, declaration, shader_strides, targets, pp_cover);
+  // ssasr-nx (2026-11-28, diagnostic, any back end): the proof for every draw of the full-screen vertex shader, counted
+  // and the first successes logged, without acting on it (the PC has no hand-over).
+  static const bool pp_diag = REXCVAR_GET(ssasr_diag_pingpong_cover);
+  if (pp_diag && !pp_covers && vs->hash == 0xA2FA447B39FB3C75ull) [[unlikely]] {
+    plume::RenderRect r;
+    if (PingPongCoverLocked(device, call, *vs, ps, declaration, shader_strides, targets, r)) {
+      static u32 ok_logged = 0;
+      if (LogLimited(ok_logged, 6))
+        RGPU_INFO("[renut] post ping-pong (diagnostic): ps {:016X} covers {},{}-{},{} of {}x{}", ps ? ps->hash : 0,
+                  r.left, r.top, r.right, r.bottom, targets.colors[0]->width, targets.colors[0]->height);
+    }
+    PingPongReport();
+  }
+  g_pp_cover_surface = pp_covers ? pp_target : nullptr;
+  g_pp_cover_rect = pp_covers ? pp_cover : plume::RenderRect{};
   HandOverBeforeDrawLocked(targets, u32(device.dev().m_ControlPacket.DepthControl),
-                           u32(device.dev().m_ValuesPacket.StencilRefMask));  // kameo-nx (2026-11-03)
+                           u32(device.dev().m_ValuesPacket.StencilRefMask),
+                           pp_covers && pp_target->handed ? &pp_cover : nullptr);  // kameo-nx (2026-11-03)
   g_handover_targets = &targets;  // banjo-nx (2026-10-19, banjo_deko3d_depth_handover)
   if (SasrtOrderEvery() > 0 && g_sasrt_order.on &&
       (targets.width != g_sasrt_order.tw || targets.height != g_sasrt_order.th)) [[unlikely]] {
@@ -15229,6 +15530,7 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   for (u32 i = 0; i < targets.color_count && i < key.color_count; ++i)
     if ((key.color_mask >> (4 * i)) & 0xF) {
       ++targets.colors[i]->writes;
+      PingPongNoteDrawWrite(targets.colors[i]);  // ssasr-nx (2026-11-28, ssasr_handover_pingpong)
       targets.colors[i]->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
       targets.colors[i]->blur_draw_seq = g_surface_write_seq;  // blur-nx (2026-11-10, port 76; its key 216)
       g_blur_color_write_last = g_surface_write_seq;  // blur-nx (2026-11-11, port 76; its key 220)
@@ -16235,6 +16537,11 @@ void ClearTargets(const Targets &t, u32 flags, const plume::RenderRect &rect, co
     const bool repeat = repeat_on && is_whole && c->clear_known && c->clear_generation == c->generation &&
                         c->clear_writes == c->writes && std::memcmp(c->clear_color, color, sizeof(c->clear_color)) == 0;
     ++c->writes;  // banjo-nx (banjo_renut_resolve_skip)
+    if (is_whole) {  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): the whole image this colour
+      c->pp_strip = PingPongClearToken(color);
+      c->pp_strip_rect = plume::RenderRect{};
+      c->pp_strip_writes = c->writes;
+    }
     NoteSiblingClear(*c, host_rect);  // vivapinata-nx (2026-11-11, vivapinata_resolve_from_sibling)
     c->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
     g_blur_color_write_last = c->write_seq;  // blur-nx (2026-11-11, port 76; its key 220)
@@ -16434,6 +16741,53 @@ bool SsasrDepthSliceDirectOn() {
   return on && banjo::renut_gpu::g_ab_off_plain != 301;
 }
 uint64_t g_ssasr_slice_direct = 0;  // resolves drawn so (the slice log line)
+
+// ssasr-nx (2026-11-28, the user's GPU batch: "please do all three"; A/B 303): the post chain's ping-pong. The game runs
+// its post-processing in a 1280x736 EDRAM target (720 lines rounded up to its tiles), each pass a full-screen rectangle
+// resolved into a 1280x720 texture the next pass reads: 11 resolves a frame, 9 of them into the same texture, all drawn
+// (the colour hand-over wanted the destination as tall as the target). Now (deko3d):
+//   * such a resolve, the target's first rows into a destination as wide, is left in the target's image like any
+//     whole-target one, and the destination is sampled through the image's row alias (plume::Deko3DRowAlias: an image
+//     over the same memory with the destination's height, the same layout for those rows: the same texels);
+//   * the next draw into the target, when it provably writes every pixel of a rect (PingPongCoverLocked: an opaque
+//     full-viewport rectangle, nothing discarded, nothing tested), gives the image to the destination as a whole clear
+//     does, the target taking the destination's previous image; what that rect leaves (the 16 rows under 720 here) is
+//     copied into it from the image first, so every texel of the target is what it was.
+// The same texels everywhere; a resolve not drawn and a copy of 1280x16 in place of each 1280x720 one.
+// Off by default (2026-11-28, the corners' log): the nine passes of ps CA5502336441F260 are not full-screen but a
+// shrinking rectangle in the target's top-left corner (a downsample pyramid: half, a quarter ... of the width), each
+// followed by a whole 1280x720 resolve into the same texture, so no draw covers the resolved rect and the take never
+// happens (the resolve was drawn later after all). To be replaced by resolving only what changed since the last resolve
+// into the same texture.
+REXCVAR_DEFINE_BOOL(ssasr_handover_pingpong, false, "SSASR/GPU",
+                    "deko3d renderer: a colour resolve of a target's first rows into a destination as wide is left in the "
+                    "target's image (sampled through a row alias of it), and a draw into the target that writes every "
+                    "pixel of a rect gives the image to the destination, the rest copied (same texels; A/B 303). false: "
+                    "those resolves drawn")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool SsasrPingPongOn() {
+  static const bool on = REXCVAR_GET(ssasr_handover_pingpong) && IsDeko3D();
+  return on && banjo::renut_gpu::g_ab_off_plain != 303;
+}
+// 0 resolves left in a taller target's image, 1 binds through a row alias, 2 images taken at a covering draw, 3 strips
+// copied, 4 handed targets drawn into by a draw not proven to cover (the resolve drawn after all), 5 no row alias.
+uint64_t g_pingpong[6] = {};
+uint64_t g_pingpong_strips_same = 0;  // takes whose images already held the same outside the rect (nothing copied)
+void PingPongReport() {
+  static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  const auto now = std::chrono::steady_clock::now();
+  if (now < next)
+    return;
+  next = now + std::chrono::seconds(10);
+  RGPU_INFO("[renut] post ping-pong (ssasr_handover_pingpong): {} resolves left in a taller target's image, {} binds "
+            "through its row alias, {} images taken at a covering draw ({} strips copied, {} takes needing none), {} "
+            "handed targets drawn into by a draw not proven to cover, {} without a row alias",
+            g_pingpong[0], g_pingpong[1], g_pingpong[2], g_pingpong[3], g_pingpong_strips_same, g_pingpong[4],
+            g_pingpong[5]);
+  RGPU_INFO("[renut] post ping-pong: covers refused by shader/targets {}, kill {}, alpha {}, depth {}, blend {}, clip {}, "
+            "position {}, stream {}, corners {}, viewport {}", g_pp_why[0], g_pp_why[1], g_pp_why[2], g_pp_why[3],
+            g_pp_why[4], g_pp_why[5], g_pp_why[6], g_pp_why[7], g_pp_why[8], g_pp_why[9]);
+}
 plume::RenderFramebuffer *DepthSliceFramebufferLocked(HostTexture &t, uint32_t slice) {
   if (!t.texture || !t.words || !t.words->texture || slice == 0 || slice >= t.depth)
     return nullptr;
@@ -16648,6 +17002,28 @@ bool HandOverResolveLocked(HostSurface *s, HostTexture *d, const ClearRect &src,
              d->height == s->height && d->scale == s->scale && d->alloc_width == s->scale.Size(s->width) &&
              d->alloc_height == s->scale.Size(s->height) && d->dimension == TextureDimension::Tex2D &&
              !d->stacked && d->extra_levels == 0 && d->mip_levels == 1;
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): a colour destination as wide as the target with fewer rows, the
+  // resolve its first rows to (0, 0): left in the image too, sampled through the image's row alias (DepthHandOverSlotLocked).
+  if (!can && !s->depth && kind_on && SsasrPingPongOn() && s->texture && s->samples == plume::RenderSampleCount::COUNT_1 &&
+      src.x1 == 0 && src.y1 == 0 && src.x2 == int32_t(s->width) && src.y2 == int32_t(d->height) && dest_x == 0 &&
+      dest_y == 0 && d->width == s->width && d->height < s->height && d->scale == s->scale &&
+      d->alloc_width == s->scale.Size(s->width) && d->alloc_height == s->scale.Size(d->height) &&
+      d->dimension == TextureDimension::Tex2D && !d->stacked && d->extra_levels == 0 && d->mip_levels == 1) {
+#if defined(PLUME_DEKO3D)
+    if (plume::Deko3DRowAlias(s->texture.get(), d->alloc_height)) {
+      can = true;
+      ++g_pingpong[0];
+    } else {
+      ++g_pingpong[5];
+      static u32 no_alias_logged = 0;
+      if (LogLimited(no_alias_logged, 8))
+        RGPU_INFO("[renut] post ping-pong: no row alias of target {:08X} {}x{} (host {}x{}, format {}) for {:08X} {}x{}",
+                  s->guest_va, s->width, s->height, s->scale.Size(s->width), s->scale.Size(s->height), int(s->format),
+                  d->guest_va, d->alloc_width, d->alloc_height);
+    }
+#endif
+    PingPongReport();
+  }
   // blur-nx (2026-11-17): a resolve drawn from the view's sample grid is not left in the view's image (above). Looked at
   // only for a resolve that could be left there otherwise (the hand-over on: G1 with SMAA, or SMAA off).
   if (can && !s->depth && SampleGridResolveWantedLocked(s, d)) [[unlikely]] {
@@ -16718,7 +17094,18 @@ bool TakeImageLocked(HostTexture &d, HostSurface &s) {
     d.held = std::move(image);
   }
   UnhandLocked(d);
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): the outside-the-rect tokens go with the images (the target's only if
+  // nothing unaccounted wrote it since it was set).
+  const uint64_t leaving = s.pp_strip_writes == s.writes ? s.pp_strip : 0;
+  const plume::RenderRect leaving_rect = s.pp_strip_rect;
+  const uint64_t coming = d.held->pp_strip;
+  const plume::RenderRect coming_rect = d.held->pp_strip_rect;
   SwapDepthImageLocked(s, *d.held);
+  d.held->pp_strip = leaving;
+  d.held->pp_strip_rect = leaving_rect;
+  s.pp_strip = coming;
+  s.pp_strip_rect = coming_rect;
+  s.pp_strip_writes = s.writes;
   d.held_current = true;
   ++g_texture_epoch;
   BumpTextureBindings(d);  // banjo-nx (2026-10-27)
@@ -16735,6 +17122,12 @@ void DepthHandOverBeforeBindLocked(HostSurface *surface, const plume::RenderRect
   bool take = clear_rect && fills &&
               clear_rect->left <= 0 && clear_rect->top <= 0 && clear_rect->right >= int32_t(surface->width) &&
               clear_rect->bottom >= int32_t(surface->height);
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): 'clear_rect' the rect a draw writes whole (PingPongCoverLocked, in
+  // guest pixels): the image is taken as at a whole clear, and what the rect leaves is copied into the target's new image
+  // from the taken one below.
+  const bool cover_draw = (clear_flags & kPingPongCoverFlag) != 0 && clear_rect && !surface->depth;
+  if (cover_draw && fills)
+    take = true;
   std::vector<HostTexture *> holders;
   for (HostTexture *d : g_handed)
     if (d->handed_from == surface)
@@ -16776,8 +17169,49 @@ void DepthHandOverBeforeBindLocked(HostSurface *surface, const plume::RenderRect
   for (HostTexture *d : holders)
     if (d != taker)
       MaterialiseLocked(*d, false);
-  if (taker && !TakeImageLocked(*taker, *surface))
+  if (taker && !TakeImageLocked(*taker, *surface)) {
     MaterialiseLocked(*taker, false);
+  } else if (taker && cover_draw && taker->held && taker->held->texture && surface->texture) {
+    // ssasr-nx (2026-11-28, ssasr_handover_pingpong): the target's pixels outside the drawn rect, from the image it gave.
+    ++g_pingpong[2];
+    const int32_t w = int32_t(surface->scale.Size(surface->width)), h = int32_t(surface->scale.Size(surface->height));
+    const plume::RenderRect c = ScaleRect(*clear_rect, surface->scale);
+    const int32_t cl = std::clamp(c.left, 0, w), cr = std::clamp(c.right, cl, w);
+    const int32_t ct = std::clamp(c.top, 0, h), cb = std::clamp(c.bottom, ct, h);
+    const plume::RenderBox strips[4] = {plume::RenderBox(0, 0, w, ct), plume::RenderBox(0, cb, w, h),
+                                        plume::RenderBox(0, ct, cl, cb), plume::RenderBox(cr, ct, w, cb)};
+    bool any = false;
+    for (const plume::RenderBox &b : strips)
+      any = any || (b.right > b.left && b.bottom > b.top);
+    // Both images known to hold the same outside the rect (the same whole clear's colour, written since only inside
+    // proven covers within the rect): nothing to copy.
+    const DepthImage &gave = *taker->held;
+    const bool same = surface->pp_strip != 0 && surface->pp_strip == gave.pp_strip &&
+                      PingPongWithin(surface->pp_strip_rect, *clear_rect) && PingPongWithin(gave.pp_strip_rect, *clear_rect);
+    if (any && same) {
+      any = false;
+      ++g_pingpong_strips_same;
+    } else if (any) {
+      surface->pp_strip = PingPongWithin(gave.pp_strip_rect, *clear_rect) ? gave.pp_strip : 0;
+      surface->pp_strip_rect = *clear_rect;
+      surface->pp_strip_writes = surface->writes;
+    }
+    if (any) {
+      plume::RenderCommandList *cmd = State().command_list;
+      TransitionDepthImageLocked(*taker->held, plume::RenderTextureLayout::COPY_SOURCE);
+      TransitionSurfaceLocked(surface, plume::RenderTextureLayout::COPY_DEST);
+      for (const plume::RenderBox &b : strips) {
+        if (b.right <= b.left || b.bottom <= b.top)
+          continue;
+        cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(surface->texture.get()),
+                               plume::RenderTextureCopyLocation::Subresource(taker->held->texture.get()),
+                               uint32_t(b.left), uint32_t(b.top), 0, &b);
+        ++g_pingpong[3];
+      }
+      TransitionDepthImageLocked(*taker->held, plume::RenderTextureLayout::SHADER_READ);
+      g_bound.framebuffer = nullptr;  // the target is bound again for the draw
+    }
+  }
 }
 
 // banjo-nx (2026-10-18, banjo_deko3d_draw_resolves): a single-sampled colour resolve drawn into the destination
@@ -17536,8 +17970,18 @@ uint32_t DepthHandOverSlotLocked(HostTexture &d, const plume::RenderComponentMap
       g_materialise_cause = 9;
       return UINT32_MAX;
     }
-    const uint32_t slot =
-        DepthImageViewSlotLocked(source->texture.get(), source->format, source->handover_views, mapping);
+    uint32_t slot = kInvalidDescriptor;
+    if (d.handed_color && d.alloc_height < source->scale.Size(source->height)) {
+      // ssasr-nx (2026-11-28, ssasr_handover_pingpong): the target's first rows, through the image's row alias.
+#if defined(PLUME_DEKO3D)
+      if (plume::RenderTexture *alias = plume::Deko3DRowAlias(source->texture.get(), d.alloc_height)) {
+        slot = DepthImageViewSlotLocked(alias, source->format, source->handover_row_views, mapping);
+        ++g_pingpong[1];
+      }
+#endif
+    } else {
+      slot = DepthImageViewSlotLocked(source->texture.get(), source->format, source->handover_views, mapping);
+    }
     if (slot == kInvalidDescriptor) {
       MaterialiseLocked(d, false);
       return UINT32_MAX;
@@ -17551,7 +17995,18 @@ uint32_t DepthHandOverSlotLocked(HostTexture &d, const plume::RenderComponentMap
   if (!d.held || !d.held_current)
     return UINT32_MAX;
   DepthImage &image = *d.held;
-  const uint32_t slot = DepthImageViewSlotLocked(image.texture.get(), image.format, image.views, mapping);
+  uint32_t slot = kInvalidDescriptor;
+  if (d.handed_color && d.alloc_height < image.host_height) {
+    // ssasr-nx (2026-11-28, ssasr_handover_pingpong): a taller target's image taken whole: its first rows, as above.
+#if defined(PLUME_DEKO3D)
+    if (plume::RenderTexture *alias = plume::Deko3DRowAlias(image.texture.get(), d.alloc_height)) {
+      slot = DepthImageViewSlotLocked(alias, image.format, image.row_views, mapping);
+      ++g_pingpong[1];
+    }
+#endif
+  } else {
+    slot = DepthImageViewSlotLocked(image.texture.get(), image.format, image.views, mapping);
+  }
   if (slot == kInvalidDescriptor) {
     MaterialiseLocked(d, false);
     return UINT32_MAX;

@@ -1691,3 +1691,78 @@ leaves out the draws of the shaders listed, for finding which draw paints someth
   7.24 against 6.06).
 - The PC checks of the build with them (09:04): the guard race 278,451 draws checked, 0 differ, and the guard's and the
   poison race's usual stack-slot reports only (sub_8216F670, 82359E78, 82456D90, 82468C28; 82507AE0).
+
+## The GPU batch: three exact items (2026-11-28; the user: "please do all three", "i want pixel identical changes")
+The console tour's GPU profile (12 GPU-bound courses, 6,303 frames): the same fixed costs on every course besides the
+scene's own shaders: depth resolves 3.0 ms a frame, colour resolves 1.5, SMAA 2.3 (left alone: the user's option),
+the 640x360 pass ps 106A6E087375931D 1.2, the 1280x736 pass ps 2B45758E20AE9E6D 1.1, the shadow map's depth draws 0.9.
+A frame's resolves (iv_drawlog, PC): 6 at 64x64; 3 of the 1024x1024 shadow depth target into slices 0-2 of one
+stacked texture; the 1280x720 depth (with its words) and colour; the bloom chain 640x384 / 320x192 / 160x96; and 11 of
+the 1280x736 post target into 1280x720 textures, 9 of them in a row into one (ps CA5502336441F260 nine times, each a
+full-screen rectangle reading the last resolve). The depth hand-over is never taken (the census's reasons: the scene
+depth needs its words, read by 106A6E08's 2:1 downsample for the bloom's depth restore; the shadow slices are a stacked
+destination), the colour hand-over never (the post textures are 720 lines, the target 736).
+1. **The post chain's ping-pong (ssasr_handover_pingpong, A/B 303; in code, loadsM).** A resolve of a target's first
+   rows into a destination as wide is left in the target's image; the destination samples it through a row alias
+   (plume::Deko3DRowAlias: a DkImage of the destination's height over the same memory, both heights in 16-GOB tiles of
+   the same count: the same layout, the same texels; owned by the source texture, and sampling it marks the source used
+   so a write waits). The next draw into the target, when PingPongCoverLocked proves the rect it writes whole (vs
+   A2FA447B39FB3C75's rectangle at exactly -1/1 in clip space, opaque blend, full mask, no kill / alpha test / A2C / depth
+   or stencil test that can fail / user clip; the viewport's pixels by the top-left rule at 1x, cut to the scissor),
+   gives the image to the destination as a whole clear does; the target takes the destination's previous image. What
+   the rect leaves (rows 720-735) is copied into it from the given image, unless both images carry the same token for
+   outside the rect (HostSurface / DepthImage pp_strip: a whole clear's colour, kept while only proven covers inside the
+   rect wrote the image, checked by the writes counter). The fast path sends a draw into a handed colour target the full
+   way. Expected: 9-10 1280x720 copies a frame gone (most of the 1.5 ms of colour resolves).
+2. **The shadow cascades into their layers (planned, A/B 304).** The 1024x1024 depth target drawn straight into layer k
+   of a depth array the stacked texture is sampled from (a framebuffer with a depth layer view, plume supports it), the
+   slice resolve then nothing; predicted from the previous frame's resolve order of the target, any other use of the
+   target or a miss drawn the old way (the layer copied back). Open: depth compression (decompress the array's layer
+   before sampling, or leave the array uncompressed) and the barriers on the array instead of the target's image.
+3. **The half-resolution depth directly (planned, A/B 305).** 106A6E08's two draws read the scene depth's words, pick
+   texels for a 2:1 downsample and write them as 8_8_8_8 colour into A3012070, which the depth restore turns into the
+   640x384 depth A3011170 the bloom tests against. A pass of our own reading the depth image (the hand-over's view) and
+   writing A3011170's depth (and stencil) with the same texel choice, and the words resolve left out when nothing else
+   reads them. Needs 106A6E08's selection read exactly from its microcode.
+- The test tomls: keys appended after the last [section] land in it (TOML) and were ignored: queue_ahead's first GPU
+  runs (Thunder Deck twice, Whale Lagoon, Treetops) ran with frames ahead 1 and without the splits. tools-side fix:
+  toml_hoist.py moves such a block above the first section (done for loadsK's H_gpu0/1 and H_ahead0, loadsL's H_ahead1
+  and H_gpu); the N60/N61 A/B's H_off.toml had its key at the top (valid).
+
+## The coloured triangles' cause: the particle batch's indices past its vertex fetch range (2026-11-28; the user: "yeah frames ahead 0 has costs lets try and fix it without")
+- **The draw.** The particle batch (vs 96727A5250534911 / ps C7779FAE029A2457) is an indexed triangle list of a fixed
+  41,040 indices (6,840 quads) over one 32-byte stream; its vertex fetch constant covers only the live particles
+  (Icicle Valley's countdown: 30,176 bytes, 943 vertices). It comes through the draw hook (QueueDraw), not a recorded
+  command buffer (the census: about 3,100 such draws in 10 s on the PC when the effect is on, 0 recorded).
+- **The cause.** The 360's vertex fetch returns zeros past the fetch constant's size (as its ATI family does), so the
+  quads past the live ones collapse to nothing; Renut converted only the vertices the fetch constant covers, and the
+  GPU read the rest from whatever followed them in the upload ring (another draw's data, or memory not yet cleaned).
+  What lies there depends on timing, so frames ahead 0 / 1 and RenderDoc (two captures, no triangle at all, even with
+  rr6_diag_render_delay_ms 12) changed how often they showed. The emulated GPU shows them too: it reads past the buffer
+  in guest memory without the 360's bound.
+- **The fix (draw.cpp `ssasr_oob_triangles`, default on).** DrawStateLocked (now a wrapper over DrawStateLockedInner)
+  reads an indexed triangle list's last triangle (three indices a draw); when it runs past stream 0's fetch range, the
+  list is drawn up to its first triangle that does (the batch's live quads come first). 360-exact for the batch (its
+  dead quads draw nothing there either); the rest untouched. Its 10 s line: draws cut, triangles not drawn.
+- **Tests.** PC Icicle Valley at frames ahead 1: every race that drew the effect before the fix had the triangles (6
+  of 6 looked at side by side); with the fix both races that drew it were clean (iv_oob1b, iv_cut2c: 2,013-3,894 draws
+  cut a 10 s, about 13,000 triangles each). The effect is not in every race (about half on the PC, a third of the
+  console's Thunder Deck starts). Console (loadsP, frames ahead 1): cut_c23a drew it (up to 986 draws a 10 s, all
+  cut), the particle draw's worst block 0.1 ms; before, at frames ahead 1, 2 of 5 starts stalled (568, 401 ms).
+- **Frames ahead 1 again** (render_thread.cpp and app/ssasr_switch_defaults.toml). The Seaside Hill race at frames ahead
+  1 on the console: 35.0 and 34.8 fps (loadsO_a1_r1/r2), against 26 November's 34.9 (batch3/3b/4c/4d).
+- **What was wrong on the way (removed):** the late-read theory (the game rewriting the batch before the render thread
+  reads it): a 16 MB inline data ring (0 fetches from it), ssasr_fetch_snapshot (the batch's fetches by address, which
+  it has none of; then its stream and indices copied at the draw hook as a Draw*UP draw, and in recorded command
+  buffers when they run): every copy was refused (an index past the fetch range: the cause itself), and the fences
+  were already ordered after the kick's reads (KickDevice and Swap queue the fills' flush before the fence).
+
+## The post chain: a downsample pyramid, not full-screen passes (2026-11-28)
+The corners' log (ssasr_diag_pingpong_cover on the PC): the nine passes of ps CA5502336441F260 into the 1280x736
+target A3000270 draw a rectangle from the top-left corner to x = -0.5, -0.75, -0.875 ... -0.9984 (and y the same):
+half, a quarter, an eighth ... of the size, each followed by a whole 1280x720 resolve into the same texture; ps
+6BD77851EC36F193 draws the top-left quarter. So no draw covers the resolved rect and the hand-over's take never
+happens (on the Switch the resolve was drawn later after all): ssasr_handover_pingpong is off by default. The
+replacement: between two resolves of a target into the same texture with only rectangle draws into the target
+between them (their rects bounded: the corners through the viewport, cut to the scissor), resolve only those rects
+(the rest of the texture already holds the same texels). 9 whole copies a frame become 1 and 8 small ones.
