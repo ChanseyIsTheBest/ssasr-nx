@@ -1,5 +1,24 @@
 # Building the base
 
+## ssasr-nx's own steps
+
+Sonic & SEGA All-Stars Racing (Xbox 360, title 53450815) with Title Update #2 and its DLC. The rest of this guide is
+the base's; these are this port's own steps (moved here from the README for 1.0.0):
+
+- Extract the disc with `tools/extract_iso.py`, the title update and the DLC packages with `tools/stfs_extract.py`; copy
+  the update's `default.xexp` beside `default.xex` (the generator and the game apply it) and keep the update's
+  `Resource\patch1.xpac` in a folder `update` next to the game folder (mounted as `update:`).
+- `app/assets` points at the game folder. Build from a path without an "&" (this port's folder is reached through the
+  junction `D:\ssasr-nx`): cmd reads an unquoted "&" as a command separator.
+- The shaders: `tools/renut_shader_dump.py` (the 57 in `default.xex`) and `tools/ssasr_file_shaders.py` (the 6,681 in
+  the `.xpac` archives and the frontend shader caches) into `out/renut_shader_dump`.
+- `tools/ssasr_build_pc.bat` (the PC build with Renut), `tools/run_pc.ps1`, `tools/run_ryujinx.ps1` (this port's own
+  Ryujinx data folder), `tools/make_ssasr_tomls.py` (the package's tomls, `dist/switch/ssasr-nx`).
+- The 1.0.0 release build (PGO + LTO, the release shaders, the installer's release files): docs/ssasr-notes.md,
+  "Release 1.0.0 settings" and "PGO + LTO for 1.0.0".
+
+## The base
+
 As checked in, the base builds Beautiful Katamari, so the file names and counts below are Katamari's; a new port's
 differ where they name the game (its own manifest, shader finder, tomls). You need your own copy of the game: the code generator and the shader tools read it. Nothing made from it is committed
 (`.gitignore`): `app/assets`, `app/generated`, `out/`, `app/out/`.
