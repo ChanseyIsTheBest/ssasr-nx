@@ -74,10 +74,11 @@ Decisions left to you
 - 1080 lines docked or dynamic resolution: configs\renut_1080_docked.toml, renut_dynamic.toml (not pixel-identical).
 - The game ignores the stereo speaker setting (it always mixes five channels): a stereo mix would need patching
   (worth it only if audio is near the top of a console CPU profile).
-- PGO + LTO: not built (only on your word).
-- The web installer (D:\sonic & sega all star racing\ssasr-nx-installer, committed, not pushed): whether to publish it,
-  and whether its Opus re-encode of the sounds stays on by default (the template's default; lossy, saves about 28 % of
-  the sounds, about 250 MB of 896 MB).
+- PGO + LTO: built for 1.0.0 (2026-11-28; docs/ssasr-notes.md, "PGO + LTO for 1.0.0").
+- The web installer: published (2026-11-28, https://chanseyisthebest.github.io/ssasr-nx-installer/), its Opus and H.265
+  re-encodes on by default (the sounds 852 MB to 499 MB), its shaders compressed (590 MB to 50 MB) and, with "compile"
+  on, every shader variant the console met compiled in the browser (docs/ssasr-notes.md, "The installer: every shader
+  variant the console met").
 
 The web installer
 -----------------

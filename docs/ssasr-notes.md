@@ -1866,3 +1866,22 @@ card's pgo_wrong_settings/) and trained again on the fixed settings.
   the fixed settings' 612 lines): 38.2 fps over eight 10 s reports (render thread 9.7 ms, GPU 26.2 ms a frame) where
   lumR (no PGO, 720 lines: the fixed settings were not applied then) had 30.5 (15.1 ms, 33.0 ms). The render thread's
   -36 % is PGO + LTO (the first cycle's NRO at 720 lines measured the same: 15.1 -> 9.6 ms), the GPU's -21 % the 612 lines.
+
+## The installer: every shader variant the console met, and the shaders compressed (2026-11-28, 21:20-23:15; the user: "copy off my pipeline list and other required shaders to make the web installer generate shader variants for everyone like banjo's web installer", "since we raced every track", "also make sure the installer gives the shaders compressed to save space if you can like banjo")
+The variant decision of "The installer (01:30)" above, settled: the console's own pipeline_list.bin (16.4 MB, copied
+off the card into out/console_1.0.0/, with its DKSH cache's index) is the release's: 76,605 pipelines, 58,040 shader
+variants with GLSL for every one (1,852 before). With "compile" on, the page compiles them and each shader as it is
+(64,695 variants, a 1.38 GB deko3d_shaders.bin under the NRO's own cache tag uam110-sw8-bnx4; 38 minutes in
+test/full_node.mjs on 15 threads, no failure). Its jobs now make a variant's text when it is compiled
+(renut-nx-webinstaller's form): all the texts at once ran Node out of its heap 27 s into the compile.
+
+The page's deko3d_glsl.bin was each shader's GLSL in raw zstd frames (590 MB on the card), which this NRO reads from the
+card shader by shader. Now each frame is compressed against release/deko3d_glsl.dict (this port's native package's
+128 KB dictionary, out/deko3d_glsl.dict, read from app/out/renut_switch_release/sd/deko3d_glsl.bin at byte 32) with the
+installer's new wasm/zstd (zstd 1.5.7, level 9: 3 is 73 MB in 2 s, 9 is 52 MB in 16 s, 19 is 45 MB in 3 minutes on
+this PC): 50 MB, in the layout tools/deko3d_glsl_compress.py writes, which OpenInstalled holds whole in memory. banjo-nx
+does the compression in its NRO at the first start (renut-nx 2026-11-01, CompressInstalledPackage); here the page does
+it, so the 1.0.0 NRO is unchanged. Checked: every frame unpacked by zstd's own tool with the package's dictionary at
+its table size, 4,376 shaders the native GLSL byte for byte (the rest: the page's DXC version), test/check_zip.py OK;
+the release check on the published page (ssasr-nx-installer 1e9beb9). Not yet run on the console: the card keeps the PC
+tools' 46 MB package (version 1, the same shaders) until a console check of the installer's.
