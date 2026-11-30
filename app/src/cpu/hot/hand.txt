@@ -32,3 +32,10 @@
 8263C5A0 exact=r4,r5,r6,r8,r9,r10,v0,v8,v9,v10,v11,v12,v13
 82508480 exact=f0,f7,f8,f9,f10,f11,f12,f13,r1,r8,r9,r10,r11,r12,v0,v8,v9,v10,v11,v12,v13,v32,v33,v34,v35,v36,v37,v38,v39,v40,v41,v42,v43,v44,v45,v46,v47,v48,v49,v50,v51,v52,v53,v54,v55,v56,v121,v122,v123,v124,v125,v126,v127 calls=__restvmx_121,__savevmx_121,82506B48,82575598,82580EF8,825CCEA0,825D1028
 825405D8 exact=r1,r3 calls=8212D428,82435FB0
+# ssasr-nx (2026-11-30, the user: "work on all the new stuff we are missing"): the material set-up's memo native
+# (cpu/ssasr_memo.h, cpu/ssasr_memo_sites.cpp: ssasr_memo_material, off by default). It writes back every register
+# the recorded call left (exact=: all of them, so the hook's skip set stays empty) and runs its own copy with the
+# Recording store policy on a miss (calls=).
+# 8246AC00 exact=<every register: r0-r31,f0-f31,v0-v127,cr0-cr7,ctr,xer> calls=8246AC00
+# (not listed: the census found nothing a cache could answer across frames; to wire the site, list this
+# line, move 8246AC00 from localized_bulk.txt to localized.txt, run tools/post_codegen.py, build with SSASR_MEMO=ON)

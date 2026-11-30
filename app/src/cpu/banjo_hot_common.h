@@ -22,6 +22,8 @@
 #include <rex/system/xmemory.h>  // banjo-nx (2026-10-19): rex::memory::MarkStoreCardsAt
 #include <rex/ppc/context.h>
 
+#include "cpu/ssasr_read_census.h"  // ssasr-nx (2026-11-30): empty unless REX_SSASR_READ_CENSUS
+
 namespace banjo::hand {
 // banjo_hot_count: one call of a hand-written native (hot/banjo_hand_natives.h) with its size (banjo_hot_guest.cpp).
 void Count(uint32_t which, uint32_t n);
@@ -206,9 +208,15 @@ void MemoRegister(MemoSite* site, uint32_t addr);
 
 }  // namespace banjo::hot
 
+#if defined(REX_SSASR_MEMO_CENSUS) && defined(REX_SSASR_READ_CENSUS)
+#error "SSASR_MEMO_CENSUS and SSASR_READ_CENSUS both use REX_SSASR_MEMO_NOTE: build one at a time"
+#endif
 #if defined(REX_SSASR_MEMO_CENSUS) && !defined(__SWITCH__)
 #define REX_SSASR_MEMO_NOTE(addr) \
   do { static ::banjo::hot::MemoSite rex_memo_site_; ::banjo::hot::MemoNote(rex_memo_site_, (addr), ctx); } while (0)
+#elif defined(REX_SSASR_READ_CENSUS) && !defined(__SWITCH__)
+// ssasr-nx (2026-11-30): the read census (cpu/ssasr_read_census.h): a scope object, alive until the copy returns.
+#define REX_SSASR_MEMO_NOTE(addr) const ::ssasr::read_census::Scope rex_read_census_scope_((addr), ctx, base)
 #else
 #define REX_SSASR_MEMO_NOTE(addr) ((void)0)
 #endif

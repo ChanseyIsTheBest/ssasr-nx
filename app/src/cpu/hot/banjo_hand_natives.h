@@ -3217,3 +3217,39 @@ template <class S>
 #if __has_include("hot/ssasr_natives_all.h")
 #include "hot/ssasr_natives_all.h"
 #endif
+
+// ssasr-nx (2026-11-30): the memo natives (cpu/ssasr_memo.h).
+#include <type_traits>
+#include "cpu/ssasr_memo_hook.h"
+namespace banjo::hand {
+// ssasr-nx (2026-11-30, the user: "work on all the new stuff we are missing"): the material set-up's memo native
+// (cpu/ssasr_memo.h; cpu/ssasr_memo_sites.cpp, ssasr_memo_material: off by default). In the production store policy
+// only: the guard's and the counting forms decline (the copy runs as before, and the guard compares it with the
+// original). A call whose key the memo has seen is answered from what that call did; one it has not is run here as its
+// copy with the Recording policy (every store of its own tree noted), and what it did is kept (or, in verify mode,
+// compared with the cached answer).
+namespace n_8246AC00 {
+template <class C, class S>
+[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, [[maybe_unused]] S& s) {
+  if constexpr (!std::is_same_v<S, ::banjo::hot::Fast>) {
+    return false;
+  } else {
+    ::ssasr::memo::Site* site = ::ssasr::memo::MaterialSiteOrNull();
+    if (!site) [[likely]] return false;
+    switch (::ssasr::memo::Front(site, ctx, base)) {
+      case 0:  // answered from the cache
+        return true;
+      case 1: {  // recorded: the copy runs with every store of its tree noted
+        ::ssasr::memo::Recording rs;
+        C::sub_8246AC00(ctx, base, rs);
+        ::ssasr::memo::Back(site, ctx);
+        return true;
+      }
+      default:
+        break;
+    }
+    return false;
+  }
+}
+}  // namespace n_8246AC00
+}  // namespace banjo::hand

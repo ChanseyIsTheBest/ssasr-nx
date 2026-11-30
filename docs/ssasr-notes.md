@@ -1885,3 +1885,105 @@ it, so the 1.0.0 NRO is unchanged. Checked: every frame unpacked by zstd's own t
 its table size, 4,376 shaders the native GLSL byte for byte (the rest: the page's DXC version), test/check_zip.py OK;
 the release check on the published page (ssasr-nx-installer 1e9beb9). Not yet run on the console: the card keeps the PC
 tools' 46 MB package (version 1, the same shaders) until a console check of the installer's.
+
+## The read census and memo natives (2026-11-30; the user: "Thinking beyond optimisations is there any better design we could do to reduce host code on the game thread think big", "Build and work on the read census", "And work on all the new stuff we are missing")
+
+The question: could the material set-up (sub_8246AC00, the per-draw routine under the submit, 3,157 lines as a copy)
+be answered from a cache keyed by a few of its inputs instead of running at every draw (the "engine-level" design:
+hook the game's material set-up rather than Direct3D)? The census measures it; the memo natives are the machinery a
+cache would need. Both are shared code (nothing game-specific outside the site file and the hand.txt line).
+
+### The read census (CMake SSASR_READ_CENSUS, a PC census build)
+
+- app/src/cpu/ssasr_read_census.h / .cpp, tools/ssasr_read_census.py (the pch block, run by post_codegen.py last),
+  tools/ssasr_read_census_report.py. For each call of a root (ssasr_read_census_roots, default 8246AC00) in capture
+  windows (ssasr_read_census_at seconds, ssasr_read_census_frames frames each): every guest word its tree reads
+  before writing it (address, bytes, value), every word it writes (final value), its Renut hook calls (r3-r8, f1), the
+  copies it enters, the device words it changed (entry snapshot against the return), its r3-r10 / f1-f8 and r3 out;
+  version 2 tags each access with the innermost copy that made it.
+- How: the generated code's REX_LOAD_U8..U64 / REX_STORE_U8..U64 (on the PC every D-form, float and any-mode form is
+  built on them; a store's value is computed before the census hears of the write), simde_mm_load/store_si128 (and
+  loadu/storeu/_ps: guest pointers told from host ones by their place), REX_GUEST_CAS_C, and the inline memcpy/memset
+  sent back to the guest functions; one thread_local test outside a recorded call. The root's start and end: the
+  copies' REX_SSASR_MEMO_NOTE line (a scope object). The hooks: BANJO_RENUT_RC_HOOK in banjo_renut_select.h.
+- Host code reading guest memory is not seen: the run turns every banjo_hand_* / ssasr_hand_* native off (their
+  copies run). The report's determinism check finds what is still missed.
+- The PC race (scratchpad pc_rc_race.sh: the race script, the guard off, the natives off; windows at 120 s, the test
+  drive, and 330-490 s, the Seaside Hill race): out/read_census/rc1, 34,384 calls in 48 frames, no overflow.
+
+### What the census showed (rc1)
+
+| | |
+|---|---|
+| a call (median / largest) | 286 / 370 input words, 207 / 303 words written, 27 / 202 device words changed, 12 / 25 hook calls |
+| inputs | 52 % the game's globals at 0x83xxxxxx, 32 % physical memory (0xA-0xB), 11 % 0x82xxxxxx, 4 % the device |
+| outputs | 91 % the device (the shader constants' shadows: +0x480-0x1FFF, +0x2440-0x24CF), 9 % the game's globals |
+| hooks a call | SetTexture 3.2, Mag/MinFilter 2.1 each, AlphaTestEnable / AlphaFunc / ZWriteEnable / CullMode 1.0 each, SetPixelShader 0.49, SetVertexShader 0.38, AlphaRef 0.21, MaxAnisotropy 0.19 |
+| the same r3-r10 in the previous frame | 96.3 % of the calls (each register alone 98.9-100 %; the float registers hold leftovers) |
+| of those: the same hook calls / state / everything | 97.0 % / 93.4 % (the hooks and every device word outside the constants) / 0.0 % |
+| between matched calls | a median 52 input words differ (the view and object matrices: 0x834AB8F0-948, 0x832D9190-218, 0x834ABA00-A0C) and 105 output words (the constants) |
+| determinism | 32,786 distinct input sets for 34,384 calls; 17 with two outputs, each one device word (+0x246C or +0x18E0) a hook writes from host state |
+
+So: **a cache of the whole call never hits** (the shader constants come from the per-frame matrices, and the camera
+moves every frame), but **the state half repeats**: given the same arguments, 93 % of the calls set the same textures,
+sampler and render states and shaders as the frame before. The game's own side effects (its current-shader caches
+0x828D7F58/5C, 0x834AB8C0-8CC, 0x82682708/0C) are the same in 47 %.
+
+What a state cache would save: on the console the material set-up's own code (0.85 ms a frame), its shader cache
+lookup and tree walk (0.29-0.62 ms), and the setters' host work (~0.8 ms) when the replay goes to the renderer as a
+state block instead of the setters; not the constants (the engine constants 1.2-2.2 ms, the matrix builder 0.7-1.0,
+the derived-matrix cache 0.3-0.5), which change every frame. It needs the routine split by hand into its state and its
+constants (version 2 of the census tags who writes each word, for that split).
+
+### Census race 2 (version 2: each access tagged with the copy that made it; out/read_census/rc2, 37,610 calls)
+
+- **Write sets are deterministic:** every one of the 35,440 calls whose r3-r10 repeated wrote exactly the same device
+  words as the other calls with those arguments.
+- Who writes the device (words a call): the material set-up's own copy 94.6 (the 136-word block +0x780-0x99F in every
+  call: the vertex shader constants, from the per-frame matrices; its dirty words +0x0-0x7), the engine constants
+  sub_82468C28 69.9 (+0x1780-0x179F in every call; +0x17C0-0x19FF and +0x2440-0x24CF in 44-86 %, by material), the
+  memcpy sub_8216F670 13.5, sub_82460D70 4.0 (and 6.2 hook calls a call), sub_82468828 3.0 (+0x2938, every call). The
+  hooks' own (host) writes: +0x484-0x4F7, +0x2904-0x294B, +0x31B0-0x31EF, +0x3244-0x324B.
+- So the constants are the routine's own work as much as its callees': a state cache cannot just skip the routine and
+  run the constant functions again; the 136-word block is computed inline. The hand split would have to separate the
+  routine's own constant code from its state code.
+
+### The memo natives (app/src/cpu/ssasr_memo.h / .cpp, ssasr_memo_hook.h, ssasr_memo_sites.cpp)
+
+The machinery a cache of a function's calls needs, shared: a key from registers and memory (ItemList: "r3,
+[r3+0x5C]:4, [[r3+8]+0x10]:16, [0x828C7238]:4"); a recorder (the Renut hook calls through an observer in
+banjo_renut_select.h, the stores of the function's own copy tree through a Recording store policy that the copy runs
+with on a miss, output regions by snapshot, with the words a hook changes while it runs left to the hook's replay;
+"always" regions recorded whole); a two-way cache; the replay (the hooks made again with their recorded r3-r8 / f1,
+the words written back with their store cards marked, the registers the recorded call changed restored and every
+other one left as the entry had it); verify mode (every hit also runs for real; the cached answer is compared with
+the memory and registers the real call leaves, byte for byte; the first difference turns the site off); a self-test
+at the first call (a host buffer as the guest window). The material set-up's site (ssasr_memo_material, off) sits in
+its hand-native slot (hand.txt calls=8246AC00: the native runs its own copy with the Recording policy).
+
+The check runs (PC, the race script, the census's test key: r3-r10, 1,488 bytes of fixed globals, the device's dirty
+words):
+- v1: two faults found at the first verified hit: the compare used change masks (+0x834: 4 bytes changed at the
+  record, 3 at the real call, the same final value) and the replay restored registers the call had not written and
+  left the hook calls' argument registers behind. Fixed (the compare by final bytes; only changed registers restored;
+  the entry registers saved around the hook replay). The self-test's own fault: its stack pointer put the whole buffer
+  inside the call's own frames.
+- v2: the self-test passed; 8 verified hits, 7 exact (memory and every register), the 8th caught a word (+0x870) the
+  call wrote with the value it already held at the record: the snapshot cannot see such a write, and this block is
+  written outside the Recording policy's reach (generated code under the routine, not a copy).
+- v3: the every-call ranges (+0x0-0x1F, +0x780-0x99F, +0x1780-0x179F, +0x2938) recorded whole (census race 2: the
+  calls write them every time). The first verified hit differed at +0x830: the cached answer's constants were not the
+  real call's, so the test key missed an input. Most of the routine's inputs (797,713 of the words read in three
+  windows) are in physical memory reached through loaded pointers (no argument register within 0x800 of them): an exact
+  key would follow those pointer chains. Not pursued: the routine cannot be cached across frames anyway.
+
+So the check runs show the replay exact where the key is complete (the self-test and the 7 verified hits) and the
+verify mode catching both kinds of fault (a write the recording missed, v2; an input the key missed, v3).
+
+What it means: the memo is exact where every store of the function's tree goes through copies (the Recording policy)
+or hooks (the replay), or lands in a region the function writes whole in every call. A function whose tree stores
+through generated code elsewhere needs those regions named (the census shows them). For the material set-up it is
+moot: a cache of the whole call never hits across frames (the constants), so its site stays off and unwired: hand.txt
+keeps its line as a comment (with how to wire it), 8246AC00 stays a bulk copy as in 1.0.0, and the hook observer is
+behind CMake SSASR_MEMO (OFF). The census (SSASR_READ_CENSUS, OFF) and both are PC tools: nothing changes in the Switch
+build but the inert pch block and the empty headers.

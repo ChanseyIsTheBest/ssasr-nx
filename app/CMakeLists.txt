@@ -214,6 +214,11 @@ set(RENUT_SOURCES
     src/renut_engine/title_update.cpp
     # ssasr-nx (2026-11-25): the audio-thread hang's diagnostic (ssasr_diag_resample_nan, off by default).
     src/ssasr_resample_diag.cpp
+    # ssasr-nx (2026-11-30): the read census (empty unless SSASR_READ_CENSUS, a PC census build).
+    src/cpu/ssasr_read_census.cpp
+    # ssasr-nx (2026-11-30): the memo natives (src/cpu/ssasr_memo.h) and this game's sites (ssasr_memo_material, off).
+    src/cpu/ssasr_memo.cpp
+    src/cpu/ssasr_memo_sites.cpp
     # ssasr-nx (2026-11-25): the USM movies shown from H.265 (NAME.usm.hevc from the web installer; sasrt-nx's hook).
     src/ssasr_usm_movies.cpp
 	src/renut_engine/FPS.cpp
@@ -447,6 +452,25 @@ option(SSASR_MEMO_CENSUS "Census build: count the copies' calls whose arguments 
 if(SSASR_MEMO_CENSUS)
     set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS REX_SSASR_MEMO_CENSUS)
     message(STATUS "ssasr: SSASR_MEMO_CENSUS ON (a census build)")
+endif()
+# ssasr-nx (2026-11-30, the user: "Build and work on the read census"): what a root function's call tree reads, writes
+# and asks of Direct3D in capture windows (src/cpu/ssasr_read_census.h; tools/ssasr_read_census.py's pch block;
+# tools/ssasr_read_census_report.py). A PC census build: every target of the app, the generated code included.
+option(SSASR_READ_CENSUS "Census build: a root function's reads, writes and Direct3D calls in capture windows (PC)" OFF)
+if(SSASR_READ_CENSUS)
+    if(SSASR_STALE_CENSUS OR SSASR_MEMO_CENSUS)
+        message(FATAL_ERROR "SSASR_READ_CENSUS redefines the guest loads and REX_SSASR_MEMO_NOTE: turn "
+                            "SSASR_STALE_CENSUS and SSASR_MEMO_CENSUS off")
+    endif()
+    add_compile_definitions(REX_SSASR_READ_CENSUS)
+    message(STATUS "ssasr: SSASR_READ_CENSUS ON (a census build)")
+endif()
+# ssasr-nx (2026-11-30): the memo natives (src/cpu/ssasr_memo.h): the Renut hooks' observer a memo records through.
+# OFF by default (the user: diagnostics and unproven machinery stay off): a memo site also needs its hand.txt line.
+option(SSASR_MEMO "The memo natives' hook observer (a memo site records the hook calls through it)" OFF)
+if(SSASR_MEMO)
+    add_compile_definitions(REX_SSASR_MEMO)
+    message(STATUS "ssasr: SSASR_MEMO ON (the memo natives' hook observer)")
 endif()
 if(SSASR_STALE_CENSUS)
     if(TARGET renut_recomp)

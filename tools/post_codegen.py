@@ -313,6 +313,8 @@ def main():
     # REX_SSASR_LOOSE_BARRIERS), on the final text of the generated files and the copies.
     run(tool('ssasr_loose_barriers.py'), '--gen', gen)
     run(tool('ssasr_stale_census.py'), '--gen', gen)
+    # ssasr-nx (2026-11-30): the read census's loads and stores (nothing without REX_SSASR_READ_CENSUS); last too.
+    run(tool('ssasr_read_census.py'), '--gen', gen)
     config = open(os.path.join(APP, 'renut_config.toml'), encoding='utf-8').read()
     extras = [name for key, name in (('non_volatile_as_local', 'non-volatile locals'), ('non_argument_as_local', 'non-argument locals'),
                                      ('fp_mode_lookahead', 'fp mode lookahead'), ('div_inline', 'CPU rounds 1-3'))

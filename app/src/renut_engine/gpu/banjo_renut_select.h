@@ -12,6 +12,25 @@
 #include <rex/hook.h>
 #include <rex/ppc.h>
 
+// ssasr-nx (2026-11-30): the read census (cpu/ssasr_read_census.h; CMake SSASR_READ_CENSUS, a PC census build): each
+// Renut hook notes itself and its arguments first, inside a recorded call. Nothing in any other build.
+#if defined(REX_SSASR_READ_CENSUS) && !defined(__SWITCH__)
+#include "cpu/ssasr_read_census.h"
+#define BANJO_RENUT_RC_HOOK(subroutine) ::ssasr::read_census::NoteHook(#subroutine, ctx)
+#else
+#define BANJO_RENUT_RC_HOOK(subroutine) ((void)0)
+#endif
+// ssasr-nx (2026-11-30): the memo natives' hook observer (cpu/ssasr_memo_hook.h; CMake SSASR_MEMO, off by default):
+// while a memo records a call, each Renut hook it makes is noted (address, the function, r3-r8, f1) so a replay can
+// make it again; one atomic load otherwise. 'fn' is the hook's own guest-callable function. Without SSASR_MEMO nothing.
+#if defined(REX_SSASR_MEMO)
+#include "cpu/ssasr_memo_hook.h"
+#define BANJO_RENUT_MEMO_HOOK(subroutine, fn) \
+  const ::ssasr::memo::HookScope banjo_renut_memo_hook_(::ssasr::memo::SubAddr(#subroutine), &fn, ctx)
+#else
+#define BANJO_RENUT_MEMO_HOOK(subroutine, fn) ((void)0)
+#endif
+
 namespace banjo::renut_gpu {
 
 // banjo_renderer == "renut", read once (the choice holds for the session). banjo-nx (2026-10-19): inline, a byte load
@@ -51,6 +70,8 @@ inline bool Active() {
 #define BANJO_RENUT_HOOK(subroutine, function)                                         \
   REX_EXTERN(__imp__##subroutine);                                                     \
   extern "C" REX_FUNC(subroutine) {                                                    \
+    BANJO_RENUT_RC_HOOK(subroutine);                                                   \
+    BANJO_RENUT_MEMO_HOOK(subroutine, subroutine);                                     \
     if (::banjo::renut_gpu::Active()) {                                                \
       ::rex::ppc::HostToGuestFunction<function>(ctx, base);                            \
       return;                                                                          \
@@ -61,6 +82,8 @@ inline bool Active() {
 // Renut's hook at an address banjo-nx hooks too: its side only, for banjo-nx's hook to call.
 #define BANJO_RENUT_HOOK_SHARED(subroutine, function)                                  \
   extern "C" void renut_native_##subroutine(PPCContext& ctx, uint8_t* base) {          \
+    BANJO_RENUT_RC_HOOK(subroutine);                                                   \
+    BANJO_RENUT_MEMO_HOOK(subroutine, renut_native_##subroutine);                      \
     ::rex::ppc::HostToGuestFunction<function>(ctx, base);                              \
   }
 
@@ -69,6 +92,8 @@ inline bool Active() {
   REX_EXTERN(__imp__##subroutine);                                                     \
   static void banjo_renut_raw_##subroutine(PPCContext& ctx, uint8_t* base);            \
   extern "C" REX_FUNC(subroutine) {                                                    \
+    BANJO_RENUT_RC_HOOK(subroutine);                                                   \
+    BANJO_RENUT_MEMO_HOOK(subroutine, subroutine);                                     \
     if (::banjo::renut_gpu::Active()) {                                                \
       banjo_renut_raw_##subroutine(ctx, base);                                         \
       return;                                                                          \
