@@ -2071,3 +2071,21 @@ its version 8 pipeline list records the new words, then the new package): GPU 18
 38-48 fps (the game thread's), Seaside Hill (Grand Prix, the Chao Cup's race 1). Single 10 s A/B windows of items that
 were no-ops there (the old GLSL) swung by 1.5-5.6 ms, the track's sections being different in each half: the
 measurement run takes the batch as one target (A/B 316, every item of 306-315 off at once) with 2 s halves.
+
+The measurement (2026-12-01 00:46-01:38, out/console_runs/b1_m; the new package with a cache made from the recorded
+version 8 list merged into the installer's, out/census2; six races of Seaside Hill, A/B 316 with 2 s halves; the GPU
+profile summed by half over the whole of each race, gpu_profile.cpp's "GPU profile by A/B half"):
+
+| race | on (ms a frame) | off | off - on |
+|---|---|---|---|
+| 0 | 19.055 (771 frames) | 19.739 (750) | +0.684 |
+| 1 | 18.709 (773) | 18.903 (765) | +0.194 |
+| 2 | 18.580 (796) | 19.203 (776) | +0.623 |
+| 3 | 17.678 (826) | 18.180 (818) | +0.502 |
+| 4 | 18.467 (807) | 18.886 (779) | +0.419 |
+| 5 | 18.423 (791) | 18.594 (780) | +0.172 |
+| all | 18.476 (4,764) | 18.906 (4,668) | **+0.430** |
+
+Batch 1 saves 0.43 ms of GPU a frame (2.3 %), lower in all six races: kept (on, as committed). By shader: the 1280x736
+full-screen pass 2B45758E20AE9E6D -0.140 ms (its scaled variant 166 -> 102 instructions), the scene's 1A491BCB40E63231
+-0.033, A4317B9BB507934E -0.034, the rest small; the memory-fetch vertex shaders' gain is spread over many draws.
