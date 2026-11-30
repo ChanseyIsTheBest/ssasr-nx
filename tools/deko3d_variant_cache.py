@@ -28,6 +28,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NO_HALVES = False  # ssasr-nx (2026-11-30): --no-census-halves
+BATCH_OFF = False  # ssasr-nx (2026-12-01): --census-batch-off
 UAM = os.path.join(ROOT, 'out', 'deko3d_tools', 'uam-build', 'uam.exe')
 TAG = b'uam110-sw8-bnx4\0'  # banjo_renut_deko3d.cpp kCacheTag (16 bytes with its terminator)
 DEFINE_RE = re.compile(r'#define SPIRV_CROSS_CONSTANT_ID_(\d+) (\S+)')
@@ -479,7 +480,7 @@ def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS):
             out.append((hashes, {k: v for k, v in spec.items() if k != 1377}))
         # A/B 316: the whole batch off at once (none of its words; the pixel shader's 1360 = 1)
         batch = lambda k: 1308 <= k <= 1347 or 1350 <= k <= 1355 or 1361 <= k <= 1395 or k in (1377, 1378)  # noqa: E731
-        if not NO_HALVES and any(batch(k) for k in spec):
+        if (not NO_HALVES or BATCH_OFF) and any(batch(k) for k in spec):
             off = {k: v for k, v in spec.items() if not batch(k)}
             if ps and spec.get(926, 0):
                 off[1360] = 1
@@ -622,12 +623,16 @@ def main():
     ap.add_argument('--no-census-halves', action='store_true',
                     help='ssasr-nx (2026-11-30): leave out the off halves of A/B 308-315 (a base cache; a first run '
                          'records the keys the A/B asks for)')
+    ap.add_argument('--census-batch-off', action='store_true',
+                    help='ssasr-nx (2026-12-01): with --no-census-halves, still the variant with the whole batch off (A/B '
+                         '316: the off half of the measurement run)')
     ap.add_argument('--runtime-log', action='append', default=[],
                     help="a console's renut log: the run-time variants it names (base size and hash) are added")
     a = ap.parse_args()
-    global ROUND_GUESS, NO_HALVES
+    global ROUND_GUESS, NO_HALVES, BATCH_OFF
     ROUND_GUESS = a.round_guess
     NO_HALVES = a.no_census_halves
+    BATCH_OFF = a.census_batch_off
 
     glsl_cache = {}
     signature = {}  # name -> 'size:mtime_ns' of the GLSL file (the key memo below is by it)

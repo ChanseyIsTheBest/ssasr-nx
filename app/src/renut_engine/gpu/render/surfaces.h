@@ -121,6 +121,20 @@ struct HostSurface {
     int32_t cleared[4][4] = {};  // left, top, right, bottom (host pixels)
   } ms_sibling;
   uint64_t rect_clears = 0;  // vivapinata-nx (2026-11-11): the colour clears of it (each also counts in writes)
+  // ssasr-nx (2026-12-01, the shader-cost goal's batch 2; ssasr_resolve_dirty_rect, A/B 317): the last single-sample
+  // colour resolves of this target (up to four destinations) and, since each, the writes whose rect is known (draws:
+  // their viewport, two pixels wider, cut to the scissor) and those rects' union in host pixels. A later resolve of the
+  // same rect into the same destination, which still holds that resolve (its resolve_signature), with every write since
+  // known, copies only the union (render/draw.cpp ResolveTargetsLocked): the rest of the destination is already the
+  // target's. The post chain's nine shrinking passes (ps CA5502336441F260) each resolve the whole 1280x720.
+  struct RrEntry {
+    uint32_t dest_va = 0;
+    uint64_t sig = 0;
+    int32_t x1 = 0, y1 = 0, x2 = 0, y2 = 0, dest_x = 0, dest_y = 0;
+    uint64_t generation = 0, writes = 0, tracked = 0;
+    int32_t left = 0, top = 0, right = 0, bottom = 0;  // empty while right <= left
+  } rr[4];
+  uint32_t rr_next = 0;
 
   // The view and bindless slot shaders read the target through (depth
   // resolves); made on first use, see SurfaceSampleSlotLocked.
@@ -324,6 +338,10 @@ uint32_t DepthImageViewSlotLocked(plume::RenderTexture *texture, plume::RenderFo
                                   std::vector<DepthImage::View> &views, const plume::RenderComponentMapping &mapping);
 // render/draw.cpp: a depth target is about to go; the destinations that still hold its content get it first.
 void DepthHandOverBeforeRetireLocked(HostSurface *surface);
+// ssasr-nx (2026-12-01, ssasr_ui_depth_partial; render/draw.cpp): the UI depth target filled in parts is filled whole
+// before it moves to another layout than depth writes, and forgotten when it or the scene's depth target goes.
+void UiDepthPartialBeforeTransitionLocked(HostSurface *surface, plume::RenderTextureLayout layout);
+void UiDepthPartialBeforeRetireLocked(const HostSurface *surface);
 
 // Framebuffer over up to 4 color targets plus depth; cached per target set.
 plume::RenderFramebuffer *GetFramebufferLocked(HostSurface *const *colors, uint32_t color_count,

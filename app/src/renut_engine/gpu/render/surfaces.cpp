@@ -255,6 +255,8 @@ void RetireTarget(HostSurface &surface) {
   }
   if (surface.handed)  // kameo-nx (2026-11-03): colour targets too (banjo_deko3d_color_handover)
     DepthHandOverBeforeRetireLocked(&surface);  // banjo-nx (2026-10-19, banjo_deko3d_depth_handover)
+  if (surface.depth)
+    UiDepthPartialBeforeRetireLocked(&surface);  // ssasr-nx (2026-12-01, ssasr_ui_depth_partial)
   FreeDepthViews(surface.handover_views);
   FreeDepthViews(surface.handover_row_views);  // ssasr-nx (2026-11-28, ssasr_handover_pingpong)
   surface.stencil_used = false;
@@ -1959,6 +1961,8 @@ uint32_t SurfaceStencilSlotLocked(HostSurface *surface) {
 void TransitionSurfaceLocked(HostSurface *surface, plume::RenderTextureLayout layout) {
   if (!surface || !surface->texture || surface->layout == layout)
     return;
+  if (surface->depth) [[unlikely]]
+    UiDepthPartialBeforeTransitionLocked(surface, layout);  // ssasr-nx (2026-12-01, ssasr_ui_depth_partial)
   ++g_layout_epoch;  // banjo-nx (2026-10-26, render/textures.h)
   NoteGpuWriteLayoutLocked(layout);  // port 161 (banjo_deko3d_vertex_texture_barrier)
   // banjo-nx (2026-10-19, banjo_deko3d_barrier_lean): from one read layout to another: no barrier (textures.cpp).

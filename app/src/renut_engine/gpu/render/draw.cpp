@@ -2363,6 +2363,317 @@ inline void PingPongNoteDrawWrite(HostSurface *c) {
 // bind for a draw writing depth or stencil, 8 a draw sampling it with its target bound, 9 other.
 int g_materialise_cause = 9;
 
+// ssasr-nx (2026-12-01, the shader-cost goal's batch 2; A/B 317): a single-sample colour resolve copies only what its
+// target's known writes changed since the same resolve into the same destination (HostSurface::rr, surfaces.h). The
+// post chain resolves its whole 1280x720 after each of nine passes that draw a shrinking rectangle in a corner. Exact:
+// the destination still holds that earlier resolve (its resolve_signature, which every other write of it resets, as
+// banjo_renut_resolve_skip relies on), the target's image is the same (generation) and every write of it since is a
+// draw whose pixels lie in its viewport (clip-space clipping; two pixels wider for the edges) and its scissor, so the
+// texels outside the union are the destination's already.
+REXCVAR_DEFINE_BOOL(ssasr_resolve_dirty_rect, true, "SSASR/GPU",
+                    "deko3d renderer: a colour resolve copies only the rect its target's draws changed since the same "
+                    "resolve into the same destination (same texels; A/B 317). false: the whole rect every time")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_diag_ui_depth_rect, false, "SSASR/GPU",
+                    "Diagnostic: the rect the draws after the composite use of the UI depth target, every 10 s")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+[[gnu::always_inline]] inline bool SsasrResolveDirtyOn() {
+  static const bool on = REXCVAR_GET(ssasr_resolve_dirty_rect) && IsDeko3D();
+  return on && banjo::renut_gpu::g_ab_off_plain != 317 && banjo::renut_gpu::g_ab_off_plain != 327;
+}
+uint64_t g_rr_partial = 0, g_rr_partial_px = 0, g_rr_full_px = 0, g_rr_none = 0;  // the resolves so (the 10 s line)
+// ssasr-nx (2026-12-01, diagnostic for a partial UI depth upscale): the draws after the composite that test or write the
+// UI depth target (made whole by UiDepthAfterCompositeLocked at the first of them): the union of their viewports and
+// scissors a frame, reported every 10 s. A frame's union much smaller than the target would let the upscale cover it
+// alone.
+HostSurface *g_ui_depth_diag = nullptr;
+struct UiDepthDiag {
+  int32_t l = 0, t = 0, r = 0, b = 0;  // this frame's union (r <= l: none yet)
+  uint64_t frames = 0, draws = 0, area = 0, max_area = 0, target_area = 0;
+  int32_t wl = 0, wt = 0, wr = 0, wb = 0;  // the window's union
+  // Depth clears after the composite (of the scene depth before the redirect, of the UI depth after), whole or in part,
+  // and what a frame did first with depth after the composite: a whole clear, a clear in part, a draw testing it.
+  uint64_t clear_scene[2] = {0, 0}, clear_ui[2] = {0, 0}, first[3] = {0, 0, 0};
+  uint64_t event_frame = ~0ull;
+} g_uid;
+void UiDepthDiagFrameEnd() {
+  UiDepthDiag &u = g_uid;
+  if (u.r > u.l && u.b > u.t) {
+    const uint64_t a = uint64_t(u.r - u.l) * uint64_t(u.b - u.t);
+    ++u.frames;
+    u.area += a;
+    u.max_area = std::max(u.max_area, a);
+    if (u.wr <= u.wl) {
+      u.wl = u.l, u.wt = u.t, u.wr = u.r, u.wb = u.b;
+    } else {
+      u.wl = std::min(u.wl, u.l), u.wt = std::min(u.wt, u.t), u.wr = std::max(u.wr, u.r), u.wb = std::max(u.wb, u.b);
+    }
+  }
+  u.l = u.t = u.r = u.b = 0;
+  static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  if (const auto now = std::chrono::steady_clock::now(); now >= next) {
+    next = now + std::chrono::seconds(10);
+    if (u.frames)
+      RGPU_INFO("[renut] UI depth (diagnostic): {} frames, {} draws testing or writing it; a frame's union of their "
+                "rects {:.1f} % of the target on average, {:.1f} % at most; the window's union ({},{})-({},{}); depth "
+                "clears after the composite: the scene depth's {} whole / {} in part, the UI depth's {} / {}; a frame's "
+                "first depth use after it: a whole clear {}, a clear in part {}, a draw {}",
+                u.frames, u.draws, 100.0 * double(u.area) / double(u.frames * std::max<uint64_t>(u.target_area, 1)),
+                100.0 * double(u.max_area) / double(std::max<uint64_t>(u.target_area, 1)), u.wl, u.wt, u.wr, u.wb,
+                u.clear_scene[0], u.clear_scene[1], u.clear_ui[0], u.clear_ui[1], u.first[0], u.first[1], u.first[2]);
+    u.clear_scene[0] = u.clear_scene[1] = u.clear_ui[0] = u.clear_ui[1] = 0;
+    u.first[0] = u.first[1] = u.first[2] = 0;
+    u.frames = u.draws = u.area = u.max_area = 0;
+    u.wl = u.wt = u.wr = u.wb = 0;
+  }
+}
+// ssasr-nx (2026-12-01, the shader-cost goal; A/B 319): the UI depth target filled from the scene's depth only where the
+// draws after the composite use it. UiDepthAfterCompositeLocked filled all of it (0.58 ms a frame at 1280x736 on the
+// console) for the first draw that tests depth after the composite. Now that draw only begins it (the stencil cleared and
+// the frame's lookups redirected, as before), and each draw that tests or writes depth or stencil there first has the part
+// of its rect (viewport and scissor, two pixels wider for the edges) not filled yet filled (UiDepthEnsureLocked: the
+// bounding box of what is filled and the new rect, less what is filled, in up to four strips). Anything else that uses
+// the UI depth target (a clear in part, a resolve, a copy, a texture bind, any other bind) has all of it filled first; a
+// clear of all of its depth leaves nothing to fill. Every pixel a draw tests is the same nearest texel of the same scene
+// depth as before (nothing else writes the scene's depth target once the lookups are redirected; checked by its
+// generation and writes): the same pixels.
+REXCVAR_DEFINE_BOOL(ssasr_ui_depth_partial, false, "SSASR/GPU",
+                    "deko3d renderer: the UI depth target is filled from the scene's depth only where the draws after "
+                    "the composite test or write it (same pixels; A/B 319). false: all of it at the first such draw")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+struct UiDepthPartial {
+  HostSurface *ui = nullptr, *scene = nullptr;
+  uint64_t scene_generation = 0, scene_writes = 0;
+  plume::RenderRect covered{0, 0, 0, 0};  // filled so far (host pixels of the UI target)
+  bool active = false;   // parts not filled yet
+  bool draw_ok = false;  // the bind under way is a draw's whose rect is filled
+  uint64_t begun = 0, strips = 0, strip_px = 0, completed = 0, cleared = 0, lost = 0;  // the 10 s line
+} g_uip;
+bool SsasrUiDepthPartialOn() {
+  static const bool on = REXCVAR_GET(ssasr_ui_depth_partial) && IsDeko3D();
+  return on && banjo::renut_gpu::g_ab_off_plain != 319 && banjo::renut_gpu::g_ab_off_plain != 327;
+}
+// Fills what of 'want' (host pixels) is not filled yet.
+void UiDepthEnsureLocked(plume::RenderRect want) {
+  UiDepthPartial &u = g_uip;
+  if (!u.active || !u.ui)
+    return;
+  const int32_t w = int32_t(u.ui->scale.Size(u.ui->width)), h = int32_t(u.ui->scale.Size(u.ui->height));
+  want.left = std::clamp(want.left, 0, w), want.right = std::clamp(want.right, 0, w);
+  want.top = std::clamp(want.top, 0, h), want.bottom = std::clamp(want.bottom, 0, h);
+  if (want.right <= want.left || want.bottom <= want.top)
+    return;
+  const plume::RenderRect c = u.covered;
+  const bool none = c.right <= c.left || c.bottom <= c.top;
+  if (!none && want.left >= c.left && want.top >= c.top && want.right <= c.right && want.bottom <= c.bottom)
+    return;
+  const plume::RenderRect b = none ? want
+                                   : plume::RenderRect(std::min(c.left, want.left), std::min(c.top, want.top),
+                                                       std::max(c.right, want.right), std::max(c.bottom, want.bottom));
+  plume::RenderRect strips[4];
+  uint32_t n = 0;
+  if (none) {
+    strips[n++] = b;
+  } else {
+    if (c.top > b.top)
+      strips[n++] = plume::RenderRect(b.left, b.top, b.right, c.top);
+    if (b.bottom > c.bottom)
+      strips[n++] = plume::RenderRect(b.left, c.bottom, b.right, b.bottom);
+    if (c.left > b.left)
+      strips[n++] = plume::RenderRect(b.left, c.top, c.left, c.bottom);
+    if (b.right > c.right)
+      strips[n++] = plume::RenderRect(c.right, c.top, b.right, c.bottom);
+  }
+  HostSurface *const sc = u.scene;
+  if (!sc || !sc->texture || sc->generation != u.scene_generation || sc->writes != u.scene_writes) [[unlikely]] {
+    // Cannot happen while the lookups are redirected; said if it does (the parts are then filled from what is there).
+    ++u.lost;
+    static u32 logged = 0;
+    if (LogLimited(logged, 4))
+      RGPU_WARN("[renut] UI depth (ssasr_ui_depth_partial): the scene's depth target changed before all of the UI one "
+                "was filled");
+  }
+  if (sc && UiDepthPassLocked(sc, false, strips, n) == u.ui) {
+    ++u.strips;
+    for (uint32_t i = 0; i < n; ++i)
+      u.strip_px += uint64_t(strips[i].right - strips[i].left) * uint64_t(strips[i].bottom - strips[i].top);
+  }
+  u.covered = b;
+  if (b.left <= 0 && b.top <= 0 && b.right >= w && b.bottom >= h)
+    u.active = false;
+  g_bound.framebuffer = nullptr;
+  g_bound.pipeline = nullptr;
+  g_bound.layout = false;
+  g_bound.viewport_set = false;
+}
+void UiDepthCompleteLocked() {
+  if (g_uip.active) {
+    ++g_uip.completed;
+    UiDepthEnsureLocked(plume::RenderRect(0, 0, INT32_MAX / 2, INT32_MAX / 2));
+  }
+}
+// A draw with the UI depth target bound, before its targets are bound: its rect filled when it tests or writes depth or
+// stencil (depth control bits 0-2).
+void UiDepthBeforeDrawLocked(u32 depth_control, const plume::RenderViewport &v, const plume::RenderRect &sc) {
+  if (depth_control & 7u) {
+    const int32_t l = std::max(int32_t(std::floor(std::min(v.x, v.x + v.width))) - 2, sc.left);
+    const int32_t tp = std::max(int32_t(std::floor(std::min(v.y, v.y + v.height))) - 2, sc.top);
+    const int32_t r = std::min(int32_t(std::ceil(std::max(v.x, v.x + v.width))) + 2, sc.right);
+    const int32_t b = std::min(int32_t(std::ceil(std::max(v.y, v.y + v.height))) + 2, sc.bottom);
+    UiDepthEnsureLocked(plume::RenderRect(l, tp, r, b));
+  }
+  g_uip.draw_ok = true;
+}
+void UiDepthReport() {
+  static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  if (const auto now = std::chrono::steady_clock::now(); now >= next) {
+    next = now + std::chrono::seconds(10);
+    const UiDepthPartial &u = g_uip;
+    RGPU_INFO("[renut] UI depth in parts (ssasr_ui_depth_partial, so far): {} frames begun, {} passes filling {:.1f} M "
+              "pixels, {} filled whole for another use, {} left unfilled by a whole clear, {} lost", u.begun, u.strips,
+              double(u.strip_px) / 1e6, u.completed, u.cleared, u.lost);
+  }
+}
+// surfaces.cpp (TransitionSurfaceLocked): the UI depth target moving to another layout than depth writes (sampled, a
+// copy's source) has all of it filled first.
+void UiDepthBeforeTransitionLocked(HostSurface *surface, plume::RenderTextureLayout layout) {
+  if (g_uip.active && surface == g_uip.ui && layout != plume::RenderTextureLayout::DEPTH_WRITE) [[unlikely]]
+    UiDepthCompleteLocked();
+}
+// surfaces.cpp: a surface retired.
+void UiDepthForgetLocked(const HostSurface *surface) {
+  if (surface == g_uip.ui || surface == g_uip.scene) {
+    g_uip.active = false;
+    g_uip.ui = g_uip.scene = nullptr;
+  }
+}
+// ssasr-nx (2026-12-01, diagnostic, off: groundwork for drawing the shadow cascades straight into the layers of the
+// array the scene samples, A/B 304): the depth target resolved into a stacked texture's slices and that texture; per 10
+// s its clears (stencil cleared to 0 or to another value), its draws' stencil use (a test that can fail, a write of
+// anything but 0), the words resolved from it, the slices out of turn, and the texture sampled while a cascade is under
+// way (between the target's whole depth clear and its resolve); once, deko3d's layouts of the target as a 2D image and
+// as an array of the texture's depth.
+REXCVAR_DEFINE_BOOL(ssasr_diag_cascade_layers, false, "SSASR/GPU",
+                    "Diagnostic: the shadow cascades' depth target and stacked texture, for drawing them into an array's "
+                    "layers (every 10 s)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+struct CascadeDiag {
+  HostSurface *src = nullptr;
+  HostTexture *dest = nullptr;
+  bool in_flight = false, probed = false;
+  int last_slice = -1;
+  uint64_t resolves = 0, out_of_turn = 0, words = 0, clears = 0, whole_depth_clears = 0, stencil_clears_0 = 0,
+           stencil_clears_other = 0, draws = 0, stencil_draws = 0, test_can_fail = 0, writes_not_0 = 0,
+           read_in_flight = 0, reads = 0;
+} g_cdiag;
+bool CascadeDiagOn() {
+  static const bool on = REXCVAR_GET(ssasr_diag_cascade_layers);
+  return on;
+}
+void CascadeDiagReport() {
+  static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  if (const auto now = std::chrono::steady_clock::now(); now >= next) {
+    next = now + std::chrono::seconds(10);
+    const CascadeDiag &c = g_cdiag;
+    RGPU_INFO("[renut] cascades (diagnostic, so far): {} resolves into the stacked texture ({} out of turn, {} with "
+              "words); the target: {} clears ({} of all its depth; stencil cleared to 0 {}, to another value {}), {} "
+              "draws ({} with stencil: {} with a test that can fail, {} writing other than 0); the texture sampled {} "
+              "times, {} of them while a cascade was under way",
+              c.resolves, c.out_of_turn, c.words, c.clears, c.whole_depth_clears, c.stencil_clears_0,
+              c.stencil_clears_other, c.draws, c.stencil_draws, c.test_can_fail, c.writes_not_0, c.reads,
+              c.read_in_flight);
+  }
+}
+void CascadeDiagResolve(HostSurface *surface, HostTexture *dest, u32 slice, bool words) {
+  CascadeDiag &c = g_cdiag;
+  if (!dest || !dest->stacked)
+    return;
+  if (c.src != surface || c.dest != dest)
+    c.last_slice = -1;
+  c.src = surface;
+  c.dest = dest;
+  c.in_flight = false;
+  ++c.resolves;
+  if (words)
+    ++c.words;
+  if (c.last_slice >= 0 && int(slice) != c.last_slice + 1 && slice != 0)
+    ++c.out_of_turn;
+  c.last_slice = int(slice);
+  if (!c.probed) {
+    c.probed = true;
+#if defined(PLUME_DEKO3D)
+    RGPU_INFO("[renut] cascades (diagnostic): target {:08X} {}x{} (host {}x{}, format {}) into {:08X} {}x{}x{} (format {}); "
+              "deko3d: {}", surface->guest_va, surface->width, surface->height, surface->scale.Size(surface->width),
+              surface->scale.Size(surface->height), int(surface->format), dest->guest_va, dest->width, dest->height,
+              dest->depth, int(dest->host_format),
+              plume::Deko3DLayerLayoutProbe(surface->format, surface->scale.Size(surface->width),
+                                            surface->scale.Size(surface->height), dest->depth));
+#endif
+  }
+  CascadeDiagReport();
+}
+void CascadeDiagDraw(u32 dc, u32 srm) {
+  CascadeDiag &c = g_cdiag;
+  ++c.draws;
+  if (!(dc & 1u))
+    return;
+  ++c.stencil_draws;
+  const bool two_sided = (dc >> 7) & 1u;
+  const u32 ref = srm & 0xFFu, wmask = (srm >> 16) & 0xFFu;
+  auto fails = [](u32 func) { return func != 7u; };
+  // A write of something other than 0: an op other than KEEP (0) and ZERO (1), unless REPLACE (2) of a reference that
+  // is 0 under the write mask.
+  auto writes = [&](u32 op) { return op > 1u && !(op == 2u && (ref & wmask) == 0); };
+  if (fails((dc >> 8) & 7u) || (two_sided && fails((dc >> 20) & 7u)))
+    ++c.test_can_fail;
+  if (wmask && (writes((dc >> 11) & 7u) || writes((dc >> 14) & 7u) || writes((dc >> 17) & 7u) ||
+                (two_sided && (writes((dc >> 23) & 7u) || writes((dc >> 26) & 7u) || writes((dc >> 29) & 7u)))))
+    ++c.writes_not_0;
+}
+[[gnu::noinline]] void UiDepthDiagNoteDraw(const HostSurface *d) {
+  const plume::RenderViewport &v = g_bound.viewport;
+  const plume::RenderRect &sc = g_bound.scissor;
+  const int32_t l = std::max({int32_t(std::floor(std::min(v.x, v.x + v.width))), sc.left, 0});
+  const int32_t tp = std::max({int32_t(std::floor(std::min(v.y, v.y + v.height))), sc.top, 0});
+  const int32_t r = std::min({int32_t(std::ceil(std::max(v.x, v.x + v.width))), sc.right, int32_t(d->scale.Size(d->width))});
+  const int32_t b = std::min({int32_t(std::ceil(std::max(v.y, v.y + v.height))), sc.bottom, int32_t(d->scale.Size(d->height))});
+  UiDepthDiag &u = g_uid;
+  ++u.draws;
+  u.target_area = uint64_t(d->scale.Size(d->width)) * d->scale.Size(d->height);
+  if (r <= l || b <= tp)
+    return;
+  if (u.r <= u.l) {
+    u.l = l, u.t = tp, u.r = r, u.b = b;
+  } else {
+    u.l = std::min(u.l, l), u.t = std::min(u.t, tp), u.r = std::max(u.r, r), u.b = std::max(u.b, b);
+  }
+}
+// A draw's write of colour target 'c' (after SetViewport: g_bound holds its viewport and scissor), for the tracked
+// resolves (HostSurface::rr).
+[[gnu::noinline]] void RrNoteDrawWrite(HostSurface *c) {
+  const plume::RenderViewport &v = g_bound.viewport;
+  const plume::RenderRect &sc = g_bound.scissor;
+  const float vx0 = std::min(v.x, v.x + v.width), vx1 = std::max(v.x, v.x + v.width);
+  const float vy0 = std::min(v.y, v.y + v.height), vy1 = std::max(v.y, v.y + v.height);
+  const int32_t l = std::max({int32_t(std::floor(vx0)) - 2, sc.left, 0});
+  const int32_t tp = std::max({int32_t(std::floor(vy0)) - 2, sc.top, 0});
+  const int32_t r = std::min({int32_t(std::ceil(vx1)) + 2, sc.right, int32_t(c->scale.Size(c->width))});
+  const int32_t b = std::min({int32_t(std::ceil(vy1)) + 2, sc.bottom, int32_t(c->scale.Size(c->height))});
+  for (HostSurface::RrEntry &e : c->rr) {
+    if (!e.dest_va)
+      continue;
+    ++e.tracked;
+    if (r <= l || b <= tp)
+      continue;  // nothing written
+    if (e.right <= e.left) {
+      e.left = l, e.top = tp, e.right = r, e.bottom = b;
+    } else {
+      e.left = std::min(e.left, l), e.top = std::min(e.top, tp);
+      e.right = std::max(e.right, r), e.bottom = std::max(e.bottom, b);
+    }
+  }
+}
+
 // kameo-nx (2026-11-03, banjo_deko3d_color_handover, banjo_deko3d_depth_handover_sampled): before a draw looks at its
 // textures. A colour target holding a resolve left in its image, or a depth target when the draw writes depth or stencil,
 // gets that resolve drawn now, so the texture is its own by the time the draw binds it and no answer kept from an earlier
@@ -2474,7 +2785,31 @@ void DropSmallerDepth(const GuestDevice &device, Targets &t, uint64_t vs_hash, u
     if (UiRedirectedLocked() && c->scale == UiScale()) {
       if (d->handed)
         DepthHandOverBeforeBindLocked(d, nullptr, 0);  // banjo-nx (2026-10-19, banjo_deko3d_depth_handover)
-      if (HostSurface *ui = UiDepthAfterCompositeLocked(d)) {
+      // ssasr-nx (2026-12-01, ssasr_ui_depth_partial): begun only; each draw fills its own rect (UiDepthBeforeDrawLocked).
+      const bool partial = SsasrUiDepthPartialOn();
+      static const plume::RenderRect kNoRect(0, 0, 0, 0);
+      if (HostSurface *ui = partial ? UiDepthPassLocked(d, true, &kNoRect, 0) : UiDepthAfterCompositeLocked(d)) {
+        if (partial) {
+          g_uip.ui = ui;
+          g_uip.scene = d;
+          g_uip.scene_generation = d->generation;
+          g_uip.scene_writes = d->writes;
+          g_uip.covered = plume::RenderRect(0, 0, 0, 0);
+          g_uip.active = true;
+          ++g_uip.begun;
+          UiDepthReport();
+        } else {
+          g_uip.active = false;
+        }
+        static const bool uid_diag = REXCVAR_GET(ssasr_diag_ui_depth_rect);
+        if (uid_diag) {  // ssasr-nx (2026-12-01, diagnostic)
+          if (g_uid.event_frame != TextureFrameLocked()) {
+            g_uid.event_frame = TextureFrameLocked();
+            ++g_uid.first[2];
+          }
+          UiDepthDiagFrameEnd();
+          g_ui_depth_diag = ui;
+        }
         t.depth = ui;
         g_bound.framebuffer = nullptr;
         g_bound.pipeline = nullptr;
@@ -2595,6 +2930,10 @@ uint32_t ShaderProfileLabel(const Targets &t, const ShaderRecord *ps, const Pipe
 // banjo-nx (2026-10-28, GPU block): 'depth_writes': the draw it binds for writes depth or stencil (a clear's binds do).
 bool BindTargets(const Targets &t, bool depth_writes = true) {
   ::renut::gpu::census::Scope census_scope(::renut::gpu::census::kBindTargets);  // blur-nx (2026-11-17)
+  // ssasr-nx (2026-12-01, ssasr_ui_depth_partial): a bind other than a draw's whose rect is filled.
+  if (g_uip.active && t.depth == g_uip.ui && !g_uip.draw_ok) [[unlikely]]
+    UiDepthCompleteLocked();
+  g_uip.draw_ok = false;
   // kameo-nx (2026-11-03, banjo_deko3d_color_handover): a colour target holding a resolve left in its image; a whole clear
   // has given the image to the destination by now (ClearTargets), and a draw has drawn it (HandOverBeforeDrawLocked).
   for (uint32_t i = 0; i < t.color_count; ++i) {
@@ -12613,6 +12952,8 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
   // frame; a carry draws with its own framebuffer and resets g_bound, so the targets are bound again below.
   if (EdramCarryOn()) [[unlikely]]
     CarryEdramBeforeDrawLocked(targets);
+  if (g_uip.active && targets.depth == g_uip.ui) [[unlikely]]  // ssasr-nx (2026-12-01, ssasr_ui_depth_partial)
+    UiDepthBeforeDrawLocked(fast_dc, f.viewport.viewport, f.viewport.scissor);
   if (targets_changed || !g_bound.framebuffer || g_bound.framebuffer != f.bound_framebuffer ||
       f.bind_layout_epoch != g_layout_epoch || f.framebuffer_epoch != FramebufferEpochLocked() ||
       (targets.depth && targets.depth->handed && (fast_depth_writes || !banjo::renut_gpu::DepthHandOverReadOnlyOn())) ||
@@ -12628,6 +12969,7 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
     f.bind_layout_epoch = g_layout_epoch;
     f.framebuffer_epoch = FramebufferEpochLocked();
   }
+  g_uip.draw_ok = false;
 #if defined(PLUME_DEKO3D)
   if (plume::Deko3DRefreshPipeline(pipeline))
     g_bound.pipeline = nullptr;
@@ -12715,12 +13057,19 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
   for (u32 i = 0; i < targets.color_count && i < f.kp_hot.color_count; ++i)
     if ((f.kp_hot.color_mask >> (4 * i)) & 0xF) {
       ++targets.colors[i]->writes;  // (a fast draw is never a ping-pong cover: its write ends the target's strip token)
+      if (targets.colors[i]->rr[0].dest_va | targets.colors[i]->rr[1].dest_va | targets.colors[i]->rr[2].dest_va |
+          targets.colors[i]->rr[3].dest_va)
+        RrNoteDrawWrite(targets.colors[i]);  // ssasr-nx (2026-12-01, ssasr_resolve_dirty_rect)
       targets.colors[i]->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
       targets.colors[i]->blur_draw_seq = g_surface_write_seq;  // blur-nx (2026-11-10, port 76; its key 216)
       g_blur_color_write_last = g_surface_write_seq;  // blur-nx (2026-11-11, port 76; its key 220)
     }
   if (targets.depth) {
     const u32 dc = f.kp_hot.depth_control;
+    if (targets.depth == g_ui_depth_diag && (dc & 3u)) [[unlikely]]
+      UiDepthDiagNoteDraw(targets.depth);  // ssasr-nx (2026-12-01, diagnostic: ssasr_diag_ui_depth_rect)
+    if (targets.depth == g_cdiag.src) [[unlikely]]
+      CascadeDiagDraw(dc, f.kp_hot.stencil_ref_mask);  // ssasr-nx (2026-12-01, diagnostic: ssasr_diag_cascade_layers)
     if (((dc & 2) && (dc & 4)) || ((dc & 1) && ((f.kp_hot.stencil_ref_mask >> 16) & 0xFF) != 0)) {
       ++targets.depth->writes;
       targets.depth->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
@@ -15539,8 +15888,13 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
   // keeps in part.
   if (pipeline)
     InheritEdramBeforeDrawLocked(targets, key.color_mask, key.blend_control);
-  if ((!pipeline || !BindTargets(targets, draw_depth_writes)) && ++g_dropped_draws[kDropPipeline])
+  if (pipeline && g_uip.active && targets.depth == g_uip.ui) [[unlikely]]  // ssasr-nx (2026-12-01, ssasr_ui_depth_partial)
+    UiDepthBeforeDrawLocked(key.depth_control, viewport.viewport, viewport.scissor);
+  if ((!pipeline || !BindTargets(targets, draw_depth_writes)) && ++g_dropped_draws[kDropPipeline]) {
+    g_uip.draw_ok = false;
     return false;
+  }
+  g_uip.draw_ok = false;
 #if defined(PLUME_DEKO3D)
   // banjo-nx (2026-10-21, banjo_deko3d_async_variants): a pipeline drawing a shader's generic variant while its own was
   // compiled in the background takes it once done (one atomic load otherwise), bound again when a stage changed.
@@ -15728,12 +16082,19 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
     if ((key.color_mask >> (4 * i)) & 0xF) {
       ++targets.colors[i]->writes;
       PingPongNoteDrawWrite(targets.colors[i]);  // ssasr-nx (2026-11-28, ssasr_handover_pingpong)
+      if (targets.colors[i]->rr[0].dest_va | targets.colors[i]->rr[1].dest_va | targets.colors[i]->rr[2].dest_va |
+          targets.colors[i]->rr[3].dest_va)
+        RrNoteDrawWrite(targets.colors[i]);  // ssasr-nx (2026-12-01, ssasr_resolve_dirty_rect)
       targets.colors[i]->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
       targets.colors[i]->blur_draw_seq = g_surface_write_seq;  // blur-nx (2026-11-10, port 76; its key 216)
       g_blur_color_write_last = g_surface_write_seq;  // blur-nx (2026-11-11, port 76; its key 220)
     }
   if (targets.depth) {
     const u32 dc = key.depth_control;
+    if (targets.depth == g_ui_depth_diag && (dc & 3u)) [[unlikely]]
+      UiDepthDiagNoteDraw(targets.depth);  // ssasr-nx (2026-12-01, diagnostic: ssasr_diag_ui_depth_rect)
+    if (targets.depth == g_cdiag.src) [[unlikely]]
+      CascadeDiagDraw(dc, key.stencil_ref_mask);  // ssasr-nx (2026-12-01, diagnostic: ssasr_diag_cascade_layers)
     const bool depth_writes = (dc & 2) && (dc & 4);
     const bool stencil_writes = (dc & 1) && ((key.stencil_ref_mask >> 16) & 0xFF) != 0;
     if (depth_writes || stencil_writes) {
@@ -17059,6 +17420,41 @@ bool SsasrPingPongOn() {
   static const bool on = REXCVAR_GET(ssasr_handover_pingpong) && IsDeko3D();
   return on && banjo::renut_gpu::g_ab_off_plain != 303;
 }
+// ssasr-nx (2026-12-01, the shader-cost goal's batch 2; A/B 318): the ping-pong's row hand-over (above) for one
+// destination only, the texture the last present scanned out: the frame's last resolve, the UI target's first 720 of its
+// 736 rows into the 1280x720 front buffer, is left in the UI target's image and scanned out from its first rows
+// (FrontBufferImageLocked: the hand-over's row alias); the next frame's UI upscale writes the UI target whole
+// (HandOverBeforeWholeWriteLocked), so the front buffer takes the image as at a whole clear and the UI target another.
+// No copy of the frame. The same texels: a hand-over is drawn after all before anything else writes the target.
+REXCVAR_DEFINE_BOOL(ssasr_scanout_rows_handover, true, "SSASR/GPU",
+                    "deko3d renderer: the frame's last resolve, into a front buffer with fewer rows than the target, "
+                    "is left in the target's image and scanned out from its first rows (same texels; A/B 318). false: "
+                    "copied first")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// The textures the last presents scanned out (FrontBufferImageLocked), most recent first: a game with two front buffers
+// resolves each frame into the one not shown last.
+u32 g_scanout_va = 0;
+u32 g_scanout_vas[4] = {};
+void NoteScanOut(u32 va) {
+  g_scanout_va = va;
+  if (g_scanout_vas[0] == va)
+    return;
+  u32 i = 1;
+  while (i < 3 && g_scanout_vas[i] != va)
+    ++i;
+  for (; i > 0; --i)
+    g_scanout_vas[i] = g_scanout_vas[i - 1];
+  g_scanout_vas[0] = va;
+}
+bool SsasrScanoutRowsOn(u32 dest_va) {
+  static const bool on = REXCVAR_GET(ssasr_scanout_rows_handover) && IsDeko3D();
+  if (!on || dest_va == 0 || banjo::renut_gpu::g_ab_off_plain == 318 || banjo::renut_gpu::g_ab_off_plain == 327)
+    return false;
+  for (u32 va : g_scanout_vas)
+    if (va == dest_va)
+      return true;
+  return false;
+}
 // 0 resolves left in a taller target's image, 1 binds through a row alias, 2 images taken at a covering draw, 3 strips
 // copied, 4 handed targets drawn into by a draw not proven to cover (the resolve drawn after all), 5 no row alias.
 uint64_t g_pingpong[6] = {};
@@ -17294,7 +17690,24 @@ bool HandOverResolveLocked(HostSurface *s, HostTexture *d, const ClearRect &src,
              !d->stacked && d->extra_levels == 0 && d->mip_levels == 1;
   // ssasr-nx (2026-11-28, ssasr_handover_pingpong): a colour destination as wide as the target with fewer rows, the
   // resolve its first rows to (0, 0): left in the image too, sampled through the image's row alias (DepthHandOverSlotLocked).
-  if (!can && !s->depth && kind_on && SsasrPingPongOn() && s->texture && s->samples == plume::RenderSampleCount::COUNT_1 &&
+  // ssasr-nx (2026-12-01, diagnostic: ssasr_scanout_rows_handover never took in batch 2's race 0): the first 8 colour
+  // resolves of a target's first rows into a destination as wide, with what the row hand-over compares.
+  if (!can && !s->depth && d->width == s->width && d->height < s->height) [[unlikely]] {
+    static u32 logged = 0;
+    if (LogLimited(logged, 8))
+      RGPU_INFO("[renut] row hand-over (diagnostic): {:08X} {}x{} -> {:08X} {}x{} (alloc {}x{}, scale {} / {}), src {},{}-{},{} "
+                "dest {},{}; scanned out {:08X} {:08X}; kind {} (colour hand-over {}, SMAA {}, copy {}, fixed16 {}, readback {}), "
+                "texture {}, samples {}, 2D {}, stacked {}, levels {}+{}, rows on {}",
+                s->guest_va, s->width, s->height, d->guest_va, d->width, d->height, d->alloc_width, d->alloc_height,
+                d->scale.Factor(), s->scale.Factor(), src.x1, src.y1, src.x2, src.y2, dest_x, dest_y, g_scanout_vas[0],
+                g_scanout_vas[1],
+                kind_on, banjo::renut_gpu::ColorHandOverOn(), banjo::renut_gpu::SmaaOn(), ResolveCopyPossible(s, d),
+                s->sasrt_fixed16, detail::ReadbackDestination(d), s->texture != nullptr, int(s->samples),
+                d->dimension == TextureDimension::Tex2D, d->stacked, d->mip_levels, d->extra_levels,
+                SsasrScanoutRowsOn(d->guest_va));
+  }
+  if (!can && !s->depth && kind_on && (SsasrPingPongOn() || SsasrScanoutRowsOn(d->guest_va)) && s->texture &&
+      s->samples == plume::RenderSampleCount::COUNT_1 &&
       src.x1 == 0 && src.y1 == 0 && src.x2 == int32_t(s->width) && src.y2 == int32_t(d->height) && dest_x == 0 &&
       dest_y == 0 && d->width == s->width && d->height < s->height && d->scale == s->scale &&
       d->alloc_width == s->scale.Size(s->width) && d->alloc_height == s->scale.Size(d->height) &&
@@ -17595,6 +18008,10 @@ bool RestoreDepthFromColorLocked(HostSurface *depth, HostSurface *color) {
   // renut-ultimate: a resolve handed over in this target's image is drawn out first; the restore writes the image.
   if (depth->handed)
     DepthHandOverBeforeBindLocked(depth, nullptr, 0);
+  // ssasr-nx (2026-12-01, ssasr_ui_depth_partial): the restore writes the image through its own framebuffer: the UI depth
+  // target filled whole first (a part filled later would write over what the restore leaves).
+  if (g_uip.active && depth == g_uip.ui) [[unlikely]]
+    UiDepthCompleteLocked();
   static std::unique_ptr<plume::RenderShader> ps;
   static bool ps_tried = false;
   if (!ps_tried) {
@@ -18102,6 +18519,34 @@ void ClearTargetsLocked(const u32 *target_words, const float *viewport, u32 flag
   const plume::RenderRect clear_rect = ClampRect(&r, targets.width, targets.height);
   if (clear_rect.right <= clear_rect.left || clear_rect.bottom <= clear_rect.top)
     return;
+  static const bool uid_diag = REXCVAR_GET(ssasr_diag_ui_depth_rect);
+  if (uid_diag && targets.depth && (flags & 0x30u) && UiRedirectedLocked()) [[unlikely]] {  // ssasr-nx (2026-12-01)
+    const bool whole = clear_rect.left <= 0 && clear_rect.top <= 0 &&
+                       clear_rect.right >= int32_t(targets.depth->width) &&
+                       clear_rect.bottom >= int32_t(targets.depth->height);
+    ++(targets.depth == g_ui_depth_diag ? g_uid.clear_ui : g_uid.clear_scene)[whole ? 0 : 1];
+    if (g_uid.event_frame != TextureFrameLocked()) {
+      g_uid.event_frame = TextureFrameLocked();
+      ++g_uid.first[whole ? 0 : 1];
+    }
+  }
+  if (targets.depth && targets.depth == g_cdiag.src && (flags & 0x30u)) [[unlikely]] {  // ssasr-nx (2026-12-01)
+    CascadeDiag &c = g_cdiag;
+    ++c.clears;
+    if ((flags & 0x10u) && clear_rect.left <= 0 && clear_rect.top <= 0 &&
+        clear_rect.right >= int32_t(targets.depth->width) && clear_rect.bottom >= int32_t(targets.depth->height)) {
+      ++c.whole_depth_clears;
+      c.in_flight = true;
+    }
+    if (flags & 0x20u)
+      ++(stencil == 0 ? c.stencil_clears_0 : c.stencil_clears_other);
+  }
+  // ssasr-nx (2026-12-01, ssasr_ui_depth_partial): all of the UI depth target's depth cleared: nothing left to fill.
+  if (g_uip.active && targets.depth == g_uip.ui && (flags & 0x10u) && clear_rect.left <= 0 && clear_rect.top <= 0 &&
+      clear_rect.right >= int32_t(targets.depth->width) && clear_rect.bottom >= int32_t(targets.depth->height)) {
+    g_uip.active = false;
+    ++g_uip.cleared;
+  }
   ClearTargets(targets, flags, clear_rect, color, depth, stencil);
 }
 
@@ -18205,6 +18650,11 @@ void EnsureDepthWordsLocked(HostTexture &dest) {
 std::unordered_set<u32> g_depth_resolve_read_va;
 
 void DepthResolveReadLocked(HostTexture &d, int path) {
+  if (&d == g_cdiag.dest && path != 2) [[unlikely]] {  // ssasr-nx (2026-12-01, diagnostic: ssasr_diag_cascade_layers)
+    ++g_cdiag.reads;
+    if (g_cdiag.in_flight)
+      ++g_cdiag.read_in_flight;
+  }
   if (d.depth_read) [[likely]]
     return;
   d.depth_read = true;
@@ -18315,6 +18765,14 @@ void DepthHandOverForgetLocked(HostTexture &d) {
     RetireDepthImageLocked(*d.held);
     d.held.reset();
   }
+}
+
+// ssasr-nx (2026-12-01, ssasr_ui_depth_partial): surfaces.cpp's hooks (surfaces.h).
+void UiDepthPartialBeforeTransitionLocked(HostSurface *surface, plume::RenderTextureLayout layout) {
+  UiDepthBeforeTransitionLocked(surface, layout);
+}
+void UiDepthPartialBeforeRetireLocked(const HostSurface *surface) {
+  UiDepthForgetLocked(surface);
 }
 
 void DepthHandOverBeforeRetireLocked(HostSurface *surface) {
@@ -18515,6 +18973,8 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
           // ssasr-nx (2026-11-26, ssasr_depth_slice_direct, A/B 301): straight into the layer.
           // Single-sampled, with the float-only pipeline (which masks the words target): the words target over the
           // layer's framebuffer is the destination's own (slice 0's words), never written here.
+          if (CascadeDiagOn()) [[unlikely]]
+            CascadeDiagResolve(surface, stacked, dest_slice, false);  // ssasr-nx (2026-12-01, diagnostic)
           if (SsasrDepthSliceDirectOn() && surface->samples == plume::RenderSampleCount::COUNT_1 &&
               State().depth_resolve_float_pipeline[0]) {
             if (plume::RenderFramebuffer *fb = DepthSliceFramebufferLocked(*stacked, dest_slice);
@@ -18571,6 +19031,8 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
         const bool lazy = banjo::renut_gpu::DepthWordsLazyOn();
         const bool words = !lazy || dest->words_wanted || dest->words_probe < kDepthWordsProbe;
         DepthWordsCensusResolve(*dest, words);  // renut-ultimate (2026-11-13, sasrt-nx's R1)
+        if (CascadeDiagOn() && dest->stacked) [[unlikely]]
+          CascadeDiagResolve(surface, dest, 0, words);  // ssasr-nx (2026-12-01, diagnostic: ssasr_diag_cascade_layers)
         // vivapinata-nx (2026-11-12, vivapinata_depth_resolve_skip_unread; NOT exact in principle, the owner's call): a
         // resolve of a multisampled depth target into a destination nothing has read yet (neither its float nor its
         // words, nor a destination at its address before) is left out; DepthResolveReadLocked draws it when one is
@@ -18695,6 +19157,39 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
             grid_alias = nullptr;
         }
         const uint32_t grid_x = guest_msaa == 2 ? 2u : 1u;
+        // ssasr-nx (2026-12-01, ssasr_resolve_dirty_rect): the rect this resolve must copy: all of it, or (the same
+        // resolve into the same destination, which holds it still, every write of the target since known) the known
+        // writes' union within it. rr_entry: the target's record for this destination (made below).
+        plume::RenderRect copy_rect = rect;
+        uint32_t copy_x = host_x, copy_y = host_y;
+        bool copy_none = false;
+        HostSurface::RrEntry *rr_entry = nullptr;
+        const bool rr_kind = !multisampled && !grid_alias && exp_bias == 0 && slice == 0 && z == 0 && dest_level == 0 &&
+                             !dest->extra_levels && !surface->sasrt_fixed16 && SsasrResolveDirtyOn();
+        if (rr_kind) {
+          for (HostSurface::RrEntry &e : surface->rr)
+            if (e.dest_va == dest_texture_va)
+              rr_entry = &e;
+          HostSurface::RrEntry *e = rr_entry;
+          if (e && prev_sig != 0 && e->sig == prev_sig && e->x1 == src.x1 && e->y1 == src.y1 && e->x2 == src.x2 &&
+              e->y2 == src.y2 && e->dest_x == dest_x && e->dest_y == dest_y && e->generation == surface->generation &&
+              surface->writes - e->writes == e->tracked) {
+            const int32_t l = std::max(rect.left, e->left), tp = std::max(rect.top, e->top);
+            const int32_t r = std::min(rect.right, e->right), b = std::min(rect.bottom, e->bottom);
+            if (e->right <= e->left || r <= l || b <= tp) {
+              copy_none = true;
+              ++g_rr_none;
+            } else {
+              copy_x = host_x + uint32_t(l - rect.left);
+              copy_y = host_y + uint32_t(tp - rect.top);
+              copy_rect = plume::RenderRect(l, tp, r, b);
+              ++g_rr_partial;
+              g_rr_partial_px += uint64_t(r - l) * uint64_t(b - tp);
+            }
+          } else {
+            g_rr_full_px += uint64_t(rect.right - rect.left) * uint64_t(rect.bottom - rect.top);
+          }
+        }
         // blur-nx (2026-11-10, port 76; its key 219: blur_renut_resolve_exp_bias): with a bias, a resolve is drawn (a copy
         // cannot scale): a single-sampled source straight from its view, a multisampled one through a staging image of its
         // own format (resolved whole by the API).
@@ -18853,17 +19348,35 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
         } else if (surface->sasrt_fixed16 && slice == 0 && z == 0 && banjo::renut_gpu::Fixed16ClampOn() &&
                    ResolveFixed16Locked(surface, dest, rect, host_x, host_y)) {
           // sasrt-nx (2026-10-20): drawn with the fixed-point range.
+        } else if (copy_none) {
+          // ssasr-nx (2026-12-01, ssasr_resolve_dirty_rect): nothing the target's writes changed reaches this rect
         } else if (IsDeko3D() && banjo::renut_gpu::DrawResolvesOn() && slice == 0 && z == 0 &&
-                   DrawResolveCopy(surface, dest, rect, host_x, host_y)) {
+                   DrawResolveCopy(surface, dest, copy_rect, copy_x, copy_y)) {
           // banjo-nx (2026-10-18): drawn, not copied (deko3d).
         } else {
           TransitionSurfaceLocked(surface, plume::RenderTextureLayout::COPY_SOURCE);
           TransitionTextureLocked(dest, plume::RenderTextureLayout::COPY_DEST);
-          const plume::RenderBox box(rect.left, rect.top, rect.right, rect.bottom);
+          const plume::RenderBox box(copy_rect.left, copy_rect.top, copy_rect.right, copy_rect.bottom);
           cmd->copyTextureRegion(
               plume::RenderTextureCopyLocation::Subresource(dest->texture.get(), 0, slice),
-              plume::RenderTextureCopyLocation::Subresource(surface->texture.get()), host_x,
-              host_y, z, &box);
+              plume::RenderTextureCopyLocation::Subresource(surface->texture.get()), copy_x,
+              copy_y, z, &box);
+        }
+        // ssasr-nx (2026-12-01, ssasr_resolve_dirty_rect): this resolve recorded for the next one into dest
+        if (rr_kind) {
+          if (!rr_entry) {
+            rr_entry = &surface->rr[surface->rr_next];
+            surface->rr_next = (surface->rr_next + 1) & 3;
+          }
+          *rr_entry = HostSurface::RrEntry{dest_texture_va, sig, src.x1, src.y1, src.x2, src.y2, dest_x, dest_y,
+                                           surface->generation, surface->writes, 0, 0, 0, 0, 0};
+          static auto rr_next_log = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+          if (const auto now = std::chrono::steady_clock::now(); now >= rr_next_log) {
+            rr_next_log = now + std::chrono::seconds(10);
+            RGPU_INFO("[renut] colour resolves (ssasr_resolve_dirty_rect, so far): {} copied in part ({:.1f} M pixels), "
+                      "{} with nothing to copy, {:.1f} M pixels copied whole", g_rr_partial, double(g_rr_partial_px) / 1e6,
+                      g_rr_none, double(g_rr_full_px) / 1e6);
+          }
         }
         TransitionTextureLocked(dest, plume::RenderTextureLayout::SHADER_READ);
         detail::QueueResolveReadbackLocked(s, dest, slice, z, dest_level);  // sasrt-nx (2026-10-30)
@@ -19074,6 +19587,7 @@ PresentImage FrontBufferImageLocked(u32 texture_va, const i32 scaler[4]) {
 }
 
 PresentImage FrontBufferImageLocked(u32 texture_va) {
+  NoteScanOut(texture_va);  // ssasr-nx (2026-12-01, ssasr_scanout_rows_handover)
   PresentImage image;
   HostTexture *texture = FindHostTextureLocked(texture_va);
   if (!texture || !texture->texture || texture->slot == UINT32_MAX)

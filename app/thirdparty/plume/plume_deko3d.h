@@ -991,6 +991,11 @@ namespace plume {
     // least 256 rows and the same count of 128-row blocks: deko3d's 16-GOB tiles for both, the same pitch).
     RenderTexture *Deko3DRowAlias(const RenderTexture *source, uint32_t rows);
 
+    // ssasr-nx (2026-12-01, diagnostic for drawing the shadow cascades into an array's layers): deko3d's layouts of a 2D
+    // depth target of 'format' at w x h and of a 2D array of it with 'layers' layers, compressed and not: sizes and
+    // alignments, as text (a layer aliased by a 2D image needs the array's size to be layers times the 2D one).
+    std::string Deko3DLayerLayoutProbe(RenderFormat format, uint32_t w, uint32_t h, uint32_t layers);
+
     // vivapinata-nx (2026-11-12, diagnostic: renut_gpu_profile_counters): a hardware counter (a DkCounter) reported into
     // a query pool's entry 'index' (16 bytes an entry; the report of a counter is its 64-bit value, then the time), and
     // the pool's words as the GPU wrote them.

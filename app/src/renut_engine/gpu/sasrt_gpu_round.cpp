@@ -780,6 +780,10 @@ const char *AbName(int target) {
   case 314: return "the host vertex index's offset known 0 (ssasr_gpu_base_index_spec)";
   case 315: return "the byte order's selects folded (ssasr_gpu_vfetch_order_select)";
   case 316: return "the shader-cost batch 1 (306-315) all at once";
+  case 317: return "colour resolves copy only what the target's draws changed (ssasr_resolve_dirty_rect)";
+  case 318: return "the frame's last resolve scanned out from the target's first rows (ssasr_scanout_rows_handover)";
+  case 319: return "the UI depth target filled only where draws use it (ssasr_ui_depth_partial)";
+  case 327: return "the shader-cost batch 2 (317-326) all at once";
   default: return nullptr;
   }
 }

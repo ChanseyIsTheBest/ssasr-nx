@@ -2089,3 +2089,92 @@ profile summed by half over the whole of each race, gpu_profile.cpp's "GPU profi
 Batch 1 saves 0.43 ms of GPU a frame (2.3 %), lower in all six races: kept (on, as committed). By shader: the 1280x736
 full-screen pass 2B45758E20AE9E6D -0.140 ms (its scaled variant 166 -> 102 instructions), the scene's 1A491BCB40E63231
 -0.033, A4317B9BB507934E -0.034, the rest small; the memory-fetch vertex shaders' gain is spread over many draws.
+
+### Batch 2: the resolves and the four switches measured here (2026-12-01)
+
+The measurement build's resolve split (sasrt_gpu_diag_resolve_split) and the per-shader profile with the vertex shaders
+named (sasrt_gpu_diag_profile_vs), batch 1's race 0 (ms a frame, 1088x612 handheld):
+
+| what | ms |
+|---|---|
+| the three shadow cascades' depth resolves (1024x1024 into slices 0-2): the draws / the barriers before them | 0.80 / 0.41 |
+| the 1280x736 post target's colour resolves (12 a frame) | 0.71 |
+| the scene depth's resolve with its words (1280x720) | 0.58 |
+| the shadow casters: VS 7D7A2B8B (234 draws a frame, 31-70 instructions), PS 7F47D40E (298), VS 3A167F7B (95) | 0.73 / 0.33 / 0.25 |
+| SMAA edges / weights / blend | 1.11 / 0.63 / 0.29 |
+| UI depth upscale / UI upscale / present | 0.58 / 0.32 / 0.6-0.9 |
+
+What the shaders' own code still holds (uam's IR of the live variants): the scene's heaviest pixel shader
+(1A491BCB40E63231, 3.4 ms a frame over 25 draws) is 316 instructions, 34 GPRs, 13 shadow taps into the cascades'
+2D array; ~25 of them per-pixel uniform arithmetic (the texel step from the scaled size: a reciprocal the GPU computes,
+which a CPU-side fold would not reproduce bit for bit), the rest the game's own lighting. The shadow casters' vertex
+shaders are 31-70 instructions: their ~3 us a draw is the GPU's per-draw cost, not shader work.
+
+Not taken:
+- The cascades straight into the layers (A/B 304): the shadow pass's pipelines enable stencil (RB_DEPTHCONTROL
+  0x708767 / 0x708766 in the console's list: function ALWAYS, REPLACE on a depth pass, reference 0, masks 0xFF) and only
+  the depth is cleared between cascades (clear flags 0x10), so a cascade drawn into a fresh image keeps the same picture
+  only while the target's stencil is provably all zero (a stencil clear to 0 seen, every write 0): possible, but with a
+  layered depth image aliased per layer (compression across the layer offsets unchecked) it is a session of its own.
+- SMAA's edge lumas through gathers: three gathers per 2x2 corner for the colour's channels, more than the five point
+  samples.
+- A blended full-screen layer (ps 1D0F8E93C2DCF810, 10 draws a frame covering 1280x720, 0.22 ms) takes its alpha from
+  the vertex colour: skipping it while that alpha is 0 needs the vertex data read per draw and a proof that the shader
+  passes the alpha through; left.
+
+| A/B | switch | what | default |
+|---|---|---|---|
+| 317 | ssasr_resolve_dirty_rect | a colour resolve copies only the rect its target's draws changed since the same resolve into the same destination | on (with 318: -0.38 ms) |
+| 318 | ssasr_scanout_rows_handover | the frame's last resolve (the UI target's first 720 of 736 rows into the front buffer) left in the target's image and scanned out from its first rows; the next frame's UI upscale gives the image to the front buffer | on (with 317: -0.38 ms) |
+| 102 | sasrt_gpu_tiled_cache | Maxwell's tiled caching (measured on in the run's toml) | off (no gain) |
+| 104 | sasrt_gpu_lazy_depth_resolve | compressed depth decompressed right before a read (measured on) | off (no gain) |
+| 151 | vivapinata_shader_noearly | Renut's early alpha test skipped (measured on) | off (+0.08 ms alone) |
+| 137 | sasrt_gpu_export_list_topology | memexport point lists drawn as triangle lists (measured on) | off (no gain) |
+
+Diagnostic: ssasr_diag_ui_depth_rect (the union of the rects the draws after the composite test or write the UI depth
+in, a frame), for a partial UI depth upscale.
+
+The UI depth diagnostic (batch 2's race 0, 385 frames): 56 draws a frame test or write the UI depth after the composite,
+their viewports and scissors covering 97.8 % of it (full-screen viewports), no depth clear after the composite: a
+partial fill (A/B 319, ssasr_ui_depth_partial: each draw's rect filled on first use; built and checked on the PC, off)
+would fill all of it at the first draw. Left off.
+
+The measurement (2026-12-01 01:55-02:53, out/console_runs/b2_m2; batch 1's package and cache; seven races, race 0 left
+out: it compiles the 976 = 0 variants): the six targets in turn with 2 s halves. Two summaries, the windows paired in
+time (tools/ab_gpu_sum.py: each target's off half against the on half beside it; ms a frame, on - off, negative =
+faster with the item) and the whole run by target (gpu_profile.cpp's per-target lines: a target's off frames against
+all the on frames; off - on, positive = faster with the item):
+
+| target | paired (median of ~75 windows) | whole run |
+|---|---|---|
+| 318 (did nothing: the control) | +0.59 (+0.17) | -0.58 |
+| 151 noearly | -0.77 (-0.65) | +1.23 |
+| 317 dirty rect | -0.29 (-0.01) | +0.27 |
+| 104 lazy depth | -0.25 (+0.02) | -0.58 |
+| 102 tiled cache | +0.20 (+0.50) | -0.39 |
+| 137 export topology | +0.26 (+0.46) | +0.51 |
+
+The control's own swing (0.6 ms either way) is as large as most items': with six targets each one's off half is a
+sixth of the run, at its own places on the track. Only 151 is past it both ways; 102 and 137 read slower or nothing
+(left off), 104 nothing (left off). 151 and 317 / 318 measured again alone.
+
+318 did nothing in batch 2: the game has two front buffers (BACF0084 and BACF00C4, one resolved into while the other
+is shown), and the hand-over matched only the texture the last present showed. Now any of the last four.
+
+Measured alone (2026-12-01 03:02-03:50; one target, 2 s halves, three races each, the GPU profile by half over each
+race; out/console_runs/b3_151, b3_327):
+
+| A/B | races (off - on, ms a frame) | all | paired windows (on - off) |
+|---|---|---|---|
+| 151 noearly | +0.40, +0.02, -0.19 | +0.08 (2,395 / 2,365 frames) | -0.06 (median +0.15) |
+| 327 = 317 + 318 | +0.20, +0.36, +0.59 | **+0.38** (2,363 / 2,333 frames) | -0.37 (median -0.05) |
+
+Kept on: 317 and 318, 0.38 ms of GPU a frame together, lower in all three races; the 1280x736 target's resolve draws
+0.647 -> 0.460 ms (the front buffer's 1280x720 copy, 318's, ~0.19 ms; 317's partial copies 0.4 M pixels a race: the post
+chain's resolves already copy only the rect drawn). 318's hand-over (the colour hand-over's 10 s line): ~98 resolves left
+in the target's image in 10 s, half of them taken by the next frame's UI upscale (no copy), half (the frame's earlier
+resolve of the same rows into the other front buffer) drawn later after all, 0 lost. 151, 102, 104, 137 stay off
+(docs/off-by-default.md has the numbers).
+
+Also in this batch: the UI depth diagnostic (above) and 319, both off; the 318 row hand-over diagnostic (the first 8
+qualifying resolves logged, "row hand-over (diagnostic)").

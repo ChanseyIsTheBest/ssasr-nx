@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -21,6 +22,7 @@
 #include <plume_deko3d.h>  // vivapinata-nx (2026-11-12): renut_gpu_profile_counters
 #endif
 #include "renut_engine/gpu/backend/video.h"
+#include "renut_engine/gpu/banjo_renut_tuning.h"  // ssasr-nx (2026-12-01): g_ab_off_plain, the profile by A/B half
 #include "renut_engine/gpu/log.h"
 
 REXCVAR_DEFINE_DOUBLE(renut_gpu_profile, 0.0, "Nuts&Bolts/Debug",
@@ -54,6 +56,8 @@ struct Slot {
   std::unique_ptr<plume::RenderQueryPool> frag_pool, zcull_pool;
   bool open = false;    // the slot's frame has begun recording
   bool active = false;  // ... and is profiled
+  bool ab_off = false;  // ssasr-nx (2026-12-01): recorded in an A/B target's off half (the profile by half)
+  int ab_target = 0;    // ... and which target's
   uint32_t count = 0;
   uint32_t list = 0;
   uint32_t current = kEndOfList;
@@ -80,6 +84,19 @@ bool CountersOn() {
 }
 uint64_t g_frames = 0;
 std::chrono::steady_clock::time_point g_last_report = std::chrono::steady_clock::now();
+// ssasr-nx (2026-12-01, the shader-cost goal): the whole run's GPU nanoseconds per kind and frames, by the A/B half the
+// frame was recorded in ([0] on: no target off; [1] a target's off half). With one target (a batch at once, 2 s halves)
+// each pass's and shader's cost on and off, over hundreds of frames each: the 10 s lines' whole-frame halves swing by
+// milliseconds with the track, a pass's own time far less.
+std::vector<uint64_t> g_half_totals[2];
+uint64_t g_half_frames[2] = {0, 0};
+// And the off half by target (several targets in turn): each target's frames against all the "on" ones.
+struct TargetHalf {
+  int target = 0;
+  uint64_t frames = 0;
+  std::vector<uint64_t> totals;
+};
+std::vector<TargetHalf> g_target_halves;
 
 void Write(VideoState &s, Slot &slot, uint32_t label) {
   s.command_list->writeTimestamp(slot.pool.get(), slot.count);
@@ -127,6 +144,52 @@ void Report(double interval) {
   }
   RGPU_INFO("GPU profile: {:.3f} ms per frame over {} frames{}", double(total) / per_frame,
             g_frames, lines);
+  // ssasr-nx (2026-12-01): the profile by A/B half, whole run so far: the kinds whose ms a frame differ most.
+  if (g_half_frames[0] && g_half_frames[1]) {
+    const size_t n = std::max(g_half_totals[0].size(), g_half_totals[1].size());
+    std::vector<std::pair<double, uint32_t>> diffs;
+    double on_total = 0.0, off_total = 0.0;
+    for (uint32_t k = 0; k < n; ++k) {
+      const double on = k < g_half_totals[0].size() ? double(g_half_totals[0][k]) / (1e6 * double(g_half_frames[0])) : 0.0;
+      const double off = k < g_half_totals[1].size() ? double(g_half_totals[1][k]) / (1e6 * double(g_half_frames[1])) : 0.0;
+      on_total += on;
+      off_total += off;
+      if (on > 0.0 || off > 0.0)
+        diffs.emplace_back(off - on, k);
+    }
+    std::sort(diffs.begin(), diffs.end(), [](const auto &a, const auto &b) { return std::abs(a.first) > std::abs(b.first); });
+    std::string half;
+    for (size_t i = 0; i < diffs.size() && i < 30; ++i) {
+      const uint32_t k = diffs[i].second;
+      const double on = k < g_half_totals[0].size() ? double(g_half_totals[0][k]) / (1e6 * double(g_half_frames[0])) : 0.0;
+      const double off = k < g_half_totals[1].size() ? double(g_half_totals[1][k]) / (1e6 * double(g_half_frames[1])) : 0.0;
+      half += fmt::format("\n  on {:7.3f} off {:7.3f} ms (off - on {:+.3f})  {}", on, off, off - on, g_names[k]);
+    }
+    RGPU_INFO("GPU profile by A/B half (whole run): on {:.3f} ms a frame over {} frames, off {:.3f} over {} (off - on "
+              "{:+.3f}){}", on_total, g_half_frames[0], off_total, g_half_frames[1], off_total - on_total, half);
+    // ssasr-nx (2026-12-01): each target's off frames on their own, when there are several.
+    for (const TargetHalf &th : g_target_halves) {
+      if (g_target_halves.size() < 2 || !th.frames)
+        break;
+      double t_on = 0.0, t_off = 0.0;
+      std::vector<std::pair<double, uint32_t>> td;
+      const size_t m = std::max(g_half_totals[0].size(), th.totals.size());
+      for (uint32_t k = 0; k < m; ++k) {
+        const double on = k < g_half_totals[0].size() ? double(g_half_totals[0][k]) / (1e6 * double(g_half_frames[0])) : 0.0;
+        const double off = k < th.totals.size() ? double(th.totals[k]) / (1e6 * double(th.frames)) : 0.0;
+        t_on += on;
+        t_off += off;
+        if (on > 0.0 || off > 0.0)
+          td.emplace_back(off - on, k);
+      }
+      std::sort(td.begin(), td.end(), [](const auto &a, const auto &b) { return std::abs(a.first) > std::abs(b.first); });
+      std::string rows;
+      for (size_t i = 0; i < td.size() && i < 12; ++i)
+        rows += fmt::format("\n  off - on {:+.3f} ms  {}", td[i].first, g_names[td[i].second]);
+      RGPU_INFO("GPU profile, A/B target {} off (whole run): {:.3f} ms a frame over {} frames against on {:.3f} (off - on "
+                "{:+.3f}){}", th.target, t_off, th.frames, t_on, t_off - t_on, rows);
+    }
+  }
   std::fill(g_totals.begin(), g_totals.end(), 0);
   std::fill(g_draws.begin(), g_draws.end(), 0);
   std::fill(g_frags.begin(), g_frags.end(), 0);
@@ -172,6 +235,8 @@ void BeginList(VideoState &s) {
     slot.open = true;
     slot.count = 0;
     slot.list = 0;
+    slot.ab_off = banjo::renut_gpu::g_ab_off_plain != 0;  // ssasr-nx (2026-12-01)
+    slot.ab_target = banjo::renut_gpu::g_ab_off_plain;
     slot.active = REXCVAR_GET(renut_gpu_profile) > 0.0 && s.device->getCapabilities().queryPools;
     // banjo-nx (2026-10-19, GPU): with the per-shader breakdown (a timestamp at nearly every draw), one frame in
     // kShaderSample is timed; the report's averages are over the timed frames (draws are counted in them only).
@@ -226,10 +291,35 @@ void Collect(VideoState &s, uint32_t index) {
   const uint64_t *ns = slot.pool->getResults();
   if (g_totals.size() < g_names.size())
     g_totals.resize(g_names.size());
+  std::vector<uint64_t> &half = g_half_totals[slot.ab_off ? 1 : 0];  // ssasr-nx (2026-12-01)
+  if (half.size() < g_names.size())
+    half.resize(g_names.size());
   for (uint32_t i = 0; i + 1 < slot.count; ++i) {
     if (slot.labels[i] == kEndOfList || slot.lists[i] != slot.lists[i + 1] || ns[i + 1] <= ns[i])
       continue;
     g_totals[slot.labels[i]] += ns[i + 1] - ns[i];
+    half[slot.labels[i]] += ns[i + 1] - ns[i];
+  }
+  ++g_half_frames[slot.ab_off ? 1 : 0];
+  if (slot.ab_off) {  // ssasr-nx (2026-12-01): by target
+    TargetHalf *th = nullptr;
+    for (TargetHalf &x : g_target_halves)
+      if (x.target == slot.ab_target)
+        th = &x;
+    if (!th && g_target_halves.size() < 16) {
+      g_target_halves.push_back({slot.ab_target, 0, {}});
+      th = &g_target_halves.back();
+    }
+    if (th) {
+      if (th->totals.size() < g_names.size())
+        th->totals.resize(g_names.size());
+      for (uint32_t i = 0; i + 1 < slot.count; ++i) {
+        if (slot.labels[i] == kEndOfList || slot.lists[i] != slot.lists[i + 1] || ns[i + 1] <= ns[i])
+          continue;
+        th->totals[slot.labels[i]] += ns[i + 1] - ns[i];
+      }
+      ++th->frames;
+    }
   }
 #if defined(PLUME_DEKO3D)
   // vivapinata-nx (2026-11-12, renut_gpu_profile_counters): each span's change of the counters, to its label.

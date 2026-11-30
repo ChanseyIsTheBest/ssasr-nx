@@ -823,6 +823,40 @@ namespace plume {
     // a 2D single-sampled colour image of one level, at the alias's height; the image over the source's memory block and
     // offset. deko3d lays a block-linear image out in blocks of 16 GOBs (128 rows) for both heights here (tileSizeFix leaves
     // either alone: neither image is short enough to shrink its tiles), so row r of the alias is row r of the source.
+    std::string Deko3DLayerLayoutProbe(RenderFormat format, uint32_t w, uint32_t h, uint32_t layers) {
+        Deko3DDevice *device = g_imageDevice;
+        if (!device || !device->dk)
+            return "no device";
+        std::string out;
+        for (int compressed = 0; compressed < 2; ++compressed) {
+            uint64_t size[2] = {0, 0};
+            uint32_t align[2] = {0, 0};
+            for (int array = 0; array < 2; ++array) {
+                DkImageLayoutMaker m;
+                dkImageLayoutMakerDefaults(&m, device->dk);
+                m.type = array ? DkImageType_2DArray : DkImageType_2D;
+                m.format = depthTargetFormat(format);
+                m.msMode = DkMsMode_1x;
+                m.dimensions[0] = w;
+                m.dimensions[1] = h;
+                m.dimensions[2] = array ? layers : 0;
+                m.mipLevels = 1;
+                m.flags = DkImageFlags_UsageRender | (compressed ? DkImageFlags_HwCompression : 0u);
+                tileSizeFix(m, h);
+                DkImageLayout layout;
+                dkImageLayoutInitialize(&layout, &m);
+                size[array] = dkImageLayoutGetSize(&layout);
+                align[array] = dkImageLayoutGetAlignment(&layout);
+            }
+            char line[200];
+            std::snprintf(line, sizeof(line), "%s2D %llu bytes (align %u), array of %u %llu (align %u): %s", compressed ? "; compressed " : "uncompressed ",
+                          (unsigned long long)size[0], align[0], layers, (unsigned long long)size[1], align[1],
+                          size[1] == size[0] * layers && align[1] == align[0] ? "layers as 2D images" : "differs");
+            out += line;
+        }
+        return out;
+    }
+
     RenderTexture *Deko3DRowAlias(const RenderTexture *source, uint32_t rows) {
         const auto *src = static_cast<const Deko3DTexture *>(source);
         if (!src || !src->valid || src->aliasOf || src->type != DkImageType_2D)
