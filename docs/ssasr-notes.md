@@ -2178,3 +2178,25 @@ resolve of the same rows into the other front buffer) drawn later after all, 0 l
 
 Also in this batch: the UI depth diagnostic (above) and 319, both off; the 318 row hand-over diagnostic (the first 8
 qualifying resolves logged, "row hand-over (diagnostic)").
+
+### The shadow cascades into an array's layers (A/B 304): what the console says (2026-12-01, diagnostic, off)
+
+ssasr_diag_cascade_layers (render/draw.cpp; plume::Deko3DLayerLayoutProbe), one race (out/console_runs/b4_diag):
+- The shadow depth target (A3010CF0, 1024x1024 guest, host format 33: D32_FLOAT_S8, 8 bytes a texel) is resolved into
+  the stacked texture BACF28C0 (1024x1024x4, host R32_FLOAT) slice 0, 1, 2 in turn every frame: 28,350 resolves, none
+  out of turn; only the first 300 with words (the words probe). Each cascade starts with a clear of all its depth
+  (28,348 of 28,348 clears), never of its stencil.
+- Its draws: 1.75 M of 1.81 M enable stencil, none with a test that can fail (function ALWAYS) and none writing anything
+  but 0: the stencil's content never reaches the picture, so a cascade drawn into another image is the same picture.
+- The stacked texture was never sampled while a cascade was under way (between the target's clear and its resolve).
+- deko3d's layouts (at 1024x1024): a 2D D32_FLOAT_S8 target 8,388,608 bytes, a 4-layer array of it 33,554,432 (both 64
+  KB aligned), compressed and not: a layer is a 2D image at layer x 8 MB (aliasable, as Deko3DRowAlias aliases rows).
+- Open: the scene's shadow shaders also read layer 3 (1A491BCB40E63231's first fetch: the stacked path at z 0.875 of
+  4 layers, floor 3), which no cascade resolve writes; an array in the target's format must hold exactly what that
+  slice holds now. And the fall-backs: any other resolve into the texture, its words wanted, the target used another
+  way, either one remade.
+The design these allow: the stacked texture's host image a D32_FLOAT_S8 array of the target's size; at each whole depth
+clear of the target, the target takes (SwapDepthImageLocked) the 2D alias of the layer the next resolve goes to (the
+slices come in turn); the resolve is then not drawn, the texture sampled through a depth view of the array. Saves the
+three resolve draws (0.80 ms a frame) and, with the decompressions moved to the first sample, most of their barriers
+(0.41 ms). Not started here: a session of its own.
