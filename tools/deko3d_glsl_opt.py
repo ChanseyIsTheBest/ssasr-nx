@@ -1257,16 +1257,23 @@ def pass_plainfetch(text):
 # pass: fetchconv — a fetch's sign, gamma and exponent words as constants of the draw (sasrt-nx, 2026-11-09, the fifth GPU
 # round: sasrt_gpu_fetch_conversion_spec, constants 950-957)
 
-_FC_SIGNS = re.compile(r'^(\s*uint (_\d+) = )(\(g_UboShared\.v\[(2[4-5])u\]\.([xyzw]) >> 16u\) & 15u);$', re.M)
-_FC_GAMMA = re.compile(r'^(\s*uint (_\d+) = )(\(g_UboShared\.v\[(2[4-5])u\]\.([xyzw]) >> 13u\) & 7u);$', re.M)
-_FC_EXP = re.compile(r'^(\s*int (_\d+) = )(int\(g_UboShared\.v\[([0-1])u\]\.([xyzw]) << 6u\) >> 26);$', re.M)
+_FC_SIGNS = re.compile(r'^(\s*uint (_\d+) = )(\(g_UboShared\.v\[(2[4-7])u\]\.([xyzw]) >> 16u\) & 15u);$', re.M)
+_FC_GAMMA = re.compile(r'^(\s*uint (_\d+) = )(\(g_UboShared\.v\[(2[4-7])u\]\.([xyzw]) >> 13u\) & 7u);$', re.M)
+_FC_EXP = re.compile(r'^(\s*int (_\d+) = )(int\(g_UboShared\.v\[([0-3])u\]\.([xyzw]) << 6u\) >> 26);$', re.M)
 # sasrt-nx (2026-11-09, sasrt_gpu_fetch_exp_3d_spec): the 3D (v[8 + r / 4]) and cube (v[16 + r / 4]) words' exponent
-_FC_EXP3 = re.compile(r'^(\s*int (_\d+) = )(int\(g_UboShared\.v\[(8|9|16|17)u\]\.([xyzw]) << 6u\) >> 26);$', re.M)
+# ssasr-nx (2026-11-30, ssasr_gpu_fetch_conversion_hi): fetch constants 8-15 too (v[26-27], v[2-3], v[10-11], v[18-19])
+_FC_EXP3 = re.compile(r'^(\s*int (_\d+) = )(int\(g_UboShared\.v\[(8|9|10|11|16|17|18|19)u\]\.([xyzw]) << 6u\) >> 26);$', re.M)
+
+
+def _fc_id(r):
+    """Fetch constant r's conversion word: 950 + r (sasrt-nx, r < 8), 1300 + r (ssasr-nx, 8-15)."""
+    return 950 + r if r < 8 else 1300 + r
 
 
 def _fc_decl(r):
-    return (f'#ifndef SPIRV_CROSS_CONSTANT_ID_{950 + r}\n#define SPIRV_CROSS_CONSTANT_ID_{950 + r} 0u\n#endif\n'
-            f'const uint g_sasrtConv{r} = SPIRV_CROSS_CONSTANT_ID_{950 + r};\n'
+    c = _fc_id(r)
+    return (f'#ifndef SPIRV_CROSS_CONSTANT_ID_{c}\n#define SPIRV_CROSS_CONSTANT_ID_{c} 0u\n#endif\n'
+            f'const uint g_sasrtConv{r} = SPIRV_CROSS_CONSTANT_ID_{c};\n'
             f'const bool g_sasrtConvKnown{r} = (g_sasrtConv{r} >> 15u) != 0u;\n')
 
 
@@ -1277,8 +1284,11 @@ def pass_fetchconv(text):
     Constant 950 + r (fetch constant r < 8; render/draw.cpp SasrtSpecWordsOf [12]-[15]): bit 15 set, the draw's three
     words in bits 0-3, 4-6 and 7-12; each read of them becomes the constant, so the selects fold to the conversions this
     draw's texture has on the channels that have them, and the block's condition to false where none (as pass plainfetch,
-    which it runs after). Default 0: each read as it was. Same values: the same pixels."""
-    if 'SPIRV_CROSS_CONSTANT_ID_950' in text or '>> 16u) & 15u;' not in text:
+    which it runs after). Default 0: each read as it was. Same values: the same pixels.
+    ssasr-nx (2026-11-30, ssasr_gpu_fetch_conversion_hi, A/B 306): fetch constants 8-15 as well, constant 1300 + r (the
+    conversion word), 1316 + r (the 3D exponent), 1332 + r (the cube exponent): render/draw.cpp [20]-[27]. SSASR's pixel
+    shaders sample fetch constant 12 (its stacked shadow texture) about 25 times a pixel."""
+    if 'g_sasrtConvKnown' in text or '>> 16u) & 15u;' not in text:
         return text
     used = set()
 
@@ -1287,21 +1297,21 @@ def pass_fetchconv(text):
 
     def signs(m):
         r = slot(m, 24)
-        if r >= 8:
+        if r >= 16:
             return m.group(0)
         used.add(r)
         return f'{m.group(1)}g_sasrtConvKnown{r} ? (g_sasrtConv{r} & 15u) : ({m.group(3)});'
 
     def gamma(m):
         r = slot(m, 24)
-        if r >= 8:
+        if r >= 16:
             return m.group(0)
         used.add(r)
         return f'{m.group(1)}g_sasrtConvKnown{r} ? ((g_sasrtConv{r} >> 4u) & 7u) : ({m.group(3)});'
 
     def exp(m):
         r = slot(m, 0)
-        if r >= 8:
+        if r >= 16:
             return m.group(0)
         used.add(r)
         return f'{m.group(1)}g_sasrtConvKnown{r} ? (int(g_sasrtConv{r} << 19u) >> 26) : ({m.group(3)});'
@@ -1312,9 +1322,9 @@ def pass_fetchconv(text):
         v = int(m.group(4))
         cube = v >= 16
         r = (v - (16 if cube else 8)) * 4 + 'xyzw'.index(m.group(5))
-        if r >= 8:
+        if r >= 16:
             return m.group(0)
-        cid = (966 if cube else 958) + r
+        cid = ((966 if cube else 958) if r < 8 else (1332 if cube else 1316)) + r
         used3.add(cid)
         return f'{m.group(1)}((g_sasrtExp{cid} >> 7u) != 0u) ? (int(g_sasrtExp{cid} << 26u) >> 26) : ({m.group(3)});'
 
@@ -1371,6 +1381,47 @@ def pass_onex(text):
     else:
         text = insert_globals(text, PLAINFETCH_DECL + onex)
     return with_viva_round(text) if vertex else text
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: scalespec — each fetch's resolution scale code as a constant of the draw (ssasr-nx, 2026-11-30, the shader
+# census: ssasr_gpu_fetch_scale_spec, A/B 307, constants 1350-1355)
+
+_SS_CODE = re.compile(r'g_sasrtOneX \? 0u : \(\(g_UboShared\.v\[(\d+)u\]\.([xyzw]) >> 26u\) & 7u\)')
+
+
+def pass_scalespec(text):
+    """After onex, a texture word's scale code (bits 26-28) is read at run time whenever the draw is not at 1x
+    (`g_sasrtOneX ? 0u : ((word >> 26u) & 7u)`), and a seven-way select turns it into a factor at every fetch: at 612
+    and 837 lines, in every draw. Constant 1350 + 2 * d + r / 8 (d: 0 the 2D word v[r / 4], 1 the 3D word v[8 + r / 4],
+    2 the cube word v[16 + r / 4]; fetch constant r < 16; render/draw.cpp SasrtSpecWordsOf [28]-[33]) holds 4 bits a
+    fetch constant: bit 3 set when the draw's code is known, bits 0-2 the code. Each read takes the constant when known,
+    so the select folds to one factor. Default 0: read as before. Same values: the same pixels. Pixel shaders only (the
+    words come from the pixel shader's fetches)."""
+    if 'g_ssasrScale' in text or 'g_sasrtOneX ? 0u : ((g_UboShared' not in text:
+        return text
+    used = set()
+
+    def code(m):
+        v = int(m.group(1))
+        if v > 23:
+            return m.group(0)
+        d, base = (0, 0) if v < 8 else (1, 8) if v < 16 else (2, 16)
+        r = (v - base) * 4 + 'xyzw'.index(m.group(2))
+        if r >= 16:
+            return m.group(0)
+        w = 2 * d + r // 8
+        used.add(w)
+        sh = 4 * (r % 8)
+        return (f'g_sasrtOneX ? 0u : ((((g_ssasrScale{w} >> {sh}u) & 8u) != 0u) ? ((g_ssasrScale{w} >> {sh}u) & 7u) : '
+                f'((g_UboShared.v[{v}u].{m.group(2)} >> 26u) & 7u))')
+
+    text = _SS_CODE.sub(code, text)
+    if not used:
+        return text
+    decl = ''.join(f'#ifndef SPIRV_CROSS_CONSTANT_ID_{1350 + w}\n#define SPIRV_CROSS_CONSTANT_ID_{1350 + w} 0u\n'
+                   f'#endif\nconst uint g_ssasrScale{w} = SPIRV_CROSS_CONSTANT_ID_{1350 + w};\n' for w in sorted(used))
+    return insert_globals(text, decl)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1474,6 +1525,114 @@ def pass_onexsize(text):
         i = end
         done += 1
     return with_viva_round(''.join(out)) if done else text
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: sizert — a fetch's texel step without its float round trip wherever its scale code is known 0 (ssasr-nx,
+# 2026-11-30, the shader census: A/B 312, constant 1360 bit 0)
+# onexsize drops the round trip of `vec2(uvec2(roundEven(vec2(uvec2(SIZE)) / vec2(CHAIN))))` at 1x, but the translator
+# writes most texel steps from a uvec3 size: `vec2(uvec2(roundEven(vec2(_N.xy) / vec2(CHAIN))))` (2D, stacked) and
+# `vec3(uvec3(uvec2(roundEven(vec2(_N.xy) / vec2(CHAIN))), Z))` (3D): 130,000 places in the pixel shaders, which the
+# race's 1x variants still run (two float-to-integer and two integer-to-float conversions and a round a slot). With the
+# code V known 0 (constant 926 bit 31, g_sasrtOneX; or pass scalespec's word saying the draw's code is 0) CHAIN is 1.0,
+# and as onexsize argues float(uint(roundEven(float(u) / 1.0))) is float(u) for every u, so each form is the float of
+# its unsigned size: `(K ? vec2(X) : <as it was>)`, K a constant (folded either way). Only where the uvec2 goes straight
+# into a float conversion (the two forms) and X is unsigned. Constant 1360 (0 by default): bit 0 set keeps the round trip
+# (the A/B's off half). Pixel shaders only.
+SIZERT_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1360\n#define SPIRV_CROSS_CONSTANT_ID_1360 0u\n#endif\n'
+               'const uint g_ssasrOff = SPIRV_CROSS_CONSTANT_ID_1360;\n')
+_SR_HEAD = 'uvec2(roundEven(vec2('
+_SR_KNOWN = re.compile(r'\(\(\(\(g_ssasrScale(\d) >> (\d+)u\) & 8u\) != 0u\) \?')
+
+
+def pass_sizert(text):
+    """The texel step's size round trip (uvec2 of roundEven of float size / factor) as the float size where the draw's
+    scale code is known 0 (1x, or scalespec's word); constant 1360 bit 0 keeps it."""
+    if 'g_ssasrOff' in text or 'g_sasrtOneX' not in text or _SR_HEAD not in text:
+        return text
+    vdefs = {m.group(1): m.group(2) for m in re.finditer(r'\buint (_\d+) = g_sasrtOneX \? 0u : (.*);$', text, re.M)}
+    if not vdefs:
+        return text
+    unsigned = set(re.findall(r'\buvec[234] (_\d+)\b', text))
+    out, i, done = [], 0, 0
+    while True:
+        j = text.find(_SR_HEAD, i)
+        if j < 0:
+            out.append(text[i:])
+            break
+        u_end = _paren_end(text, j + 5)  # the uvec2(...)
+        x_open = j + len('uvec2(roundEven(vec2')
+        x_end = _paren_end(text, x_open)  # vec2(X)
+        ok = u_end > 0 and x_end > 0
+        if ok:
+            x = text[x_open + 1:x_end - 1]
+            mx = re.fullmatch(r'(_\d+)\.xy', x)
+            ok = (bool(mx) and mx.group(1) in unsigned) or (x.startswith('uvec2(') and _paren_end(x, 5) == len(x))
+        if ok:
+            ok = text.startswith(' / vec2(', x_end)
+        if ok:
+            div_open = x_end + len(' / vec2')
+            div_end = _paren_end(text, div_open)
+            ok = div_end == u_end - 2  # `/ vec2(CHAIN)` then roundEven's and uvec2's closing
+        if ok:
+            chain = text[div_open + 1:div_end - 1]
+            mv = re.search(r'\((_\d+) == \d+u\)', chain)
+            ok = bool(mv) and mv.group(1) in vdefs and _scale_chain_at_zero(chain, mv.group(1)) == '1.0'
+        start = end = -1
+        if ok:
+            known = _SR_KNOWN.match(vdefs[mv.group(1)])
+            k = '((g_ssasrOff & 1u) == 0u) && ' + (
+                f'(g_sasrtOneX || ((g_ssasrScale{known.group(1)} >> {known.group(2)}u) & 15u) == 8u)' if known
+                else 'g_sasrtOneX')
+            if text[j - 5:j] == 'vec2(' and (text.startswith(')', u_end) or text.startswith('.xy)', u_end)):
+                # vec2(uvec2(...)) or vec2(uvec2(...).xy)
+                start, end = j - 5, (u_end + 1 if text.startswith(')', u_end) else u_end + 4)
+                repl = f'(({k}) ? vec2({x}) : {text[start:end]})'
+            elif text[j - 11:j] == 'vec3(uvec3(' and text.startswith(', ', u_end):  # vec3(uvec3(uvec2(...), Z))
+                start = j - 11
+                end = _paren_end(text, start + 4)
+                uv3_end = _paren_end(text, start + 10)
+                z = text[u_end + 2:uv3_end - 1]
+                if end == uv3_end + 1 and _top_args(z) == [z.strip()]:
+                    repl = f'(({k}) ? vec3(uvec3({x}, {z})) : {text[start:end]})'
+                else:
+                    start = -1
+        if start < 0:
+            out.append(text[i:j + len(_SR_HEAD)])
+            i = j + len(_SR_HEAD)
+            continue
+        out.append(text[i:start] + repl)
+        i = end
+        done += 1
+    if not done:
+        return text
+    return insert_globals(''.join(out), SIZERT_DECL)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: porigin — the pixel origin known (0, 0) (ssasr-nx, 2026-11-30, the shader census: A/B 313, constant 1378)
+# The translator's pixel position (the Xenos VPOS input: 1,905 of SSASR's pixel shaders) subtracts the draw's pixel
+# origin (SharedConstants.pixel_origin, v[84].xy: a draw predicated to one tile has the tile's corner), which is (0, 0)
+# for every other draw. Constant 1378 = 1 says so (render/draw.cpp SasrtSpecWordsOf; its own constant, so the shaders
+# that do not read the origin keep their variants): x - 0.0 is x for every x (-0.0 and NaN too), so the two
+# subtractions go. 0 (the default): read as before. Pixel shaders only.
+PORIGIN_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1378\n#define SPIRV_CROSS_CONSTANT_ID_1378 0u\n#endif\n'
+                'const uint g_ssasrOrigin0 = SPIRV_CROSS_CONSTANT_ID_1378;\n')
+
+
+def pass_porigin(text):
+    """The pixel origin's two words as 0.0 where constant 1378 says the draw's are; read at run time otherwise."""
+    words = ('uintBitsToFloat(g_UboShared.v[84u].x)', 'uintBitsToFloat(g_UboShared.v[84u].y)')
+    span = main_span(text)
+    if not span or 'g_ssasrOrigin0' in text:
+        return text
+    a, b = span
+    body = text[a:b]
+    if not any(w in body for w in words):
+        return text
+    for w in words:
+        body = body.replace(w, f'((g_ssasrOrigin0 != 0u) ? 0.0 : {w})')
+    return insert_globals(text[:a] + body + text[b:], PORIGIN_DECL)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -3039,6 +3198,100 @@ def pass_fetchendian(text):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# pass: vfetch — a vertex shader's bound fetches (vfetchBound: an input the declaration places) with their layout, byte
+# order and type as constants of the draw (ssasr-nx, 2026-11-30, the shader census: A/B 308-311)
+# Renut's bound fetch k (SharedConstants.bound_fetch[k], rows 66 + k: x the fetch index 64-95, y the element's offset and
+# z the stream's stride in dwords, w the D3D type) reads at run time, per vertex: the fetch slot's word
+# (vertex_fetch_slots[x], a uvec4 picked by a computed index: four constant-buffer loads and a select chain), its byte
+# order (the word's bits 0-1, which pick one of four swaps of every fetched word), the address from x / y / z (a 32-bit
+# multiply), and for k > 3 the type (a switch over fifteen formats; banjo's fetchspec gives k < 4 constants 920-923).
+# The race's 52 memory-fetch vertex shaders have 223 such sites. Constant 1361 + k (render/draw.cpp BoundSpecWords):
+#   bit 5 set: the fetch index is 64 + bits 0-4 (A/B 308)
+#   bit 6 set: the offset is bits 8-15 and the stride bits 16-23 (A/B 309)
+#   bit 7 set: the slot's byte order is bits 24-25 (A/B 310)
+#   bit 27 set (with bit 7): the order's three selects of each fetched word as `c ? a : b` (A/B 315): uam's front end
+#     folds a ternary on a constant but not dk_sel's mix() on one, and its byte-move pass then left the dead selects of
+#     the swap's byte selector (7 instructions a shader); dk_selk picks the form by the bit, so the off half is as before
+# and constant 1380 + k (k 4-15) the type word + 1 (A/B 311), as 920-923 are. 0 (the default): read at run time. The
+# draw's own words: the same values. Constant 1377 bit 0 (A/B 314): the word the host vertex index lacks of the guest's
+# (SharedConstants.tessellation[3], `uint(gl_VertexID) + v[65].w`) is 0 in this draw, as it is in most.
+_VF_SITE = re.compile(r'uint (_\d+) = 576u \+ \(g_UboShared\.v\[(\d+)u\]\.x \* 4u\);')
+
+
+def pass_vfetch(text):
+    """Bound fetch k's fetch index, offset and stride, its slot's byte order (constant 1361 + k) and, for k 4-15, its type
+    word (1380 + k) as constants of the draw, and the host vertex index's offset when it is 0 (1377 bit 0); 0 reads them
+    at run time as before. Vertex shaders only."""
+    if 'g_ssasrBF' in text or 'g_ssasrVsFlags' in text or (
+            '576u + (g_UboShared.v[' not in text and 'uint(gl_VertexID) + g_UboShared.v[65u].w' not in text):
+        return text
+    span = main_span(text)
+    if not span:
+        return text
+    a, b = span
+    body = text[a:b]
+    used, types = set(), set()
+    selk = False
+    for m in list(_VF_SITE.finditer(body)):
+        k = int(m.group(2)) - 66
+        if not 0 <= k < 16:
+            continue
+        used.add(k)
+        var = m.group(1)
+        hi = re.search(r'uint (_\d+) = ' + re.escape(var) + r' >> 4u;', body)
+        lo = re.search(r'uint (_\d+) = \(' + re.escape(var) + r' >> 2u\) & 3u;', body)
+        if hi and lo:
+            pick = f'dk_pick_uvec4(g_UboShared.v[{hi.group(1)}], uint({lo.group(1)})) & 3u'
+            known = f'(((g_ssasrBF{k} & 128u) != 0u) ? ((g_ssasrBF{k} >> 24u) & 3u) : ({pick}))'
+            body = body.replace(pick, known)
+            # this site's order variable and the three bools made from it: their selects through dk_selk (bit 27)
+            mo = re.search(r'uint (_\d+) = ' + re.escape(known) + ';', body)
+            if mo:
+                for bv in re.findall(r'bool (_\d+) = ' + mo.group(1) + r' == [123]u;', body):
+                    body = body.replace(f'dk_sel({bv}, ', f'dk_selk(((g_ssasrBF{k} & 134217728u) != 0u), {bv}, ')
+                    selk = True
+    for k in sorted(used):
+        row = 66 + k
+        body = body.replace(f'g_UboShared.v[{row}u].x', f'DK_BF_IDX{k}')
+        body = body.replace(f'g_UboShared.v[{row}u].y', f'DK_BF_OFF{k}')
+        body = body.replace(f'g_UboShared.v[{row}u].z', f'DK_BF_STRIDE{k}')
+    for k in range(4, 16):
+        word = f'g_UboShared.v[{66 + k}u].w'
+        if word in body:
+            body = body.replace(word, f'DK_FETCH_TYPE{k}')
+            types.add(k)
+    base = 'uint(gl_VertexID) + g_UboShared.v[65u].w'
+    vbase = base in body
+    if vbase:
+        body = body.replace(base, 'uint(gl_VertexID) + (((g_ssasrVsFlags & 1u) != 0u) ? 0u : g_UboShared.v[65u].w)')
+    if not used and not types and not vbase:
+        return text
+    decl = ''
+    if vbase:
+        decl += ('#ifndef SPIRV_CROSS_CONSTANT_ID_1377\n#define SPIRV_CROSS_CONSTANT_ID_1377 0u\n#endif\n'
+                 'const uint g_ssasrVsFlags = SPIRV_CROSS_CONSTANT_ID_1377;\n')
+    if selk:
+        decl += ('uint dk_selk(bool fold, bool c, uint a, uint b) { return fold ? (c ? a : b) : mix(b, a, c); }\n')
+    for k in sorted(used):
+        row = 66 + k
+        decl += (f'#ifndef SPIRV_CROSS_CONSTANT_ID_{1361 + k}\n#define SPIRV_CROSS_CONSTANT_ID_{1361 + k} 0u\n#endif\n'
+                 f'const uint g_ssasrBF{k} = SPIRV_CROSS_CONSTANT_ID_{1361 + k};\n'
+                 f'#define DK_BF_IDX{k} (((g_ssasrBF{k} & 32u) != 0u) ? (64u + (g_ssasrBF{k} & 31u)) : '
+                 f'g_UboShared.v[{row}u].x)\n'
+                 f'#define DK_BF_OFF{k} (((g_ssasrBF{k} & 64u) != 0u) ? ((g_ssasrBF{k} >> 8u) & 255u) : '
+                 f'g_UboShared.v[{row}u].y)\n'
+                 f'#define DK_BF_STRIDE{k} (((g_ssasrBF{k} & 64u) != 0u) ? ((g_ssasrBF{k} >> 16u) & 255u) : '
+                 f'g_UboShared.v[{row}u].z)\n')
+    for k in sorted(types):
+        c = 1380 + k
+        decl += (f'#ifndef SPIRV_CROSS_CONSTANT_ID_{c}\n#define SPIRV_CROSS_CONSTANT_ID_{c} 0u\n#endif\n'
+                 f'const uint g_ssasrFetchType{k} = SPIRV_CROSS_CONSTANT_ID_{c};\n'
+                 f'#define DK_FETCH_TYPE{k} ((g_ssasrFetchType{k} != 0u) ? (g_ssasrFetchType{k} - 1u) : '
+                 f'g_UboShared.v[{66 + k}u].w)\n')
+    return insert_before_main(text[:a] + body + text[b:], decl)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # pass: expfmt — a memexport's address register's z word (its format) as constants of the draw (sasrt-nx, 2026-11-08, the
 # third GPU round: sasrt_gpu_export_format_spec, constants 940-943). Renut's translator output: any port's.
 
@@ -3282,6 +3535,9 @@ PASSES = [
     ('fetchconv', pass_fetchconv),  # sasrt-nx (2026-11-09): the fifth GPU round, constants 950-957
     ('onex', pass_onex),  # sasrt-nx (2026-11-08): the GPU round, constant 926 bit 31
     ('onexsize', pass_onexsize),  # vivapinata-nx (2026-11-12): the shader round, after onex
+    ('scalespec', pass_scalespec),  # ssasr-nx (2026-11-30): the shader census, constants 1350-1355 (A/B 307)
+    ('sizert', pass_sizert),  # ssasr-nx (2026-11-30): the shader census, constant 1360 bit 0 (A/B 312)
+    ('porigin', pass_porigin),  # ssasr-nx (2026-11-30): the shader census, constant 1378 (A/B 313)
     ('noearly', pass_noearly),  # vivapinata-nx (2026-11-12): the shader round, constant 976 (A/B 151)
     ('earlykill', pass_earlykill),  # vivapinata-nx (2026-11-12): the shader round, constant 977 (A/B 152)
     ('facesign', pass_facesign),  # sasrt-nx (2026-11-08): the GPU round, constant 928
@@ -3290,6 +3546,7 @@ PASSES = [
     ('vsepi', pass_vsepi),  # sasrt-nx (2026-11-08): the third GPU round, constant 932
     ('stack3d', pass_stack3d),  # sasrt-nx (2026-11-08): the third GPU round, constants 934-936
     ('fetchendian', pass_fetchendian),  # sasrt-nx (2026-11-08): the third GPU round, constants 937-939
+    ('vfetch', pass_vfetch),  # ssasr-nx (2026-11-30): the shader census, constants 1361-1376 and 1384-1395 (A/B 308-311)
     ('expfmt', pass_expfmt),  # sasrt-nx (2026-11-08): the third GPU round, constants 940-943
     ('vskill', pass_vskill),  # vivapinata-nx (2026-11-03): last
     ('expwin', pass_expwin),  # sasrt-nx (2026-11-08): the fourth GPU round, constant 944
@@ -3310,6 +3567,10 @@ STAGE_OF = {'earlykill': 'frag', 'noearly': 'frag', 'facesign': 'frag', 'clipspe
 STAGE_OF['invariant'] = 'vert'  # dishonored-nx (port 100)
 STAGE_OF['clamp7e3'] = 'frag'  # dishonored-nx (port 106)
 STAGE_OF['twinsel'] = 'frag'  # banjo-nx (2026-11-23)
+STAGE_OF['scalespec'] = 'frag'  # ssasr-nx (2026-11-30): the words are the pixel shader's fetches'
+STAGE_OF['vfetch'] = 'vert'  # ssasr-nx (2026-11-30): bound fetches are the vertex shader's
+STAGE_OF['sizert'] = 'frag'  # ssasr-nx (2026-11-30): constant 1360 is set for the pixel shader
+STAGE_OF['porigin'] = 'frag'  # ssasr-nx (2026-11-30): constant 1360 is set for the pixel shader
 
 
 def optimise(text, passes=DEFAULT, stage=None, name=None):
@@ -3351,6 +3612,11 @@ def check_one(item):
     return name, ''
 
 
+def _optimise_one(item):
+    name, text, passes = item
+    return optimise(text, passes, 'frag' if name.startswith('ps_') else 'vert', name[3:19])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--in', dest='src')
@@ -3372,7 +3638,12 @@ def main():
         if not re.fullmatch(r'(vs|ps)_[0-9A-F]{16}\.glsl', name):
             continue
         sources[name] = open(os.path.join(a.src, name), encoding='utf-8').read()
-        texts[name] = optimise(sources[name], a.passes, 'frag' if name.startswith('ps_') else 'vert', name[3:19])
+    # ssasr-nx (2026-11-30): the passes over the shaders in --jobs processes (one process took hours for 6,748 shaders)
+    import concurrent.futures
+    names = list(sources)
+    with concurrent.futures.ProcessPoolExecutor(a.jobs) as ex:
+        for name, text in zip(names, ex.map(_optimise_one, [(n, sources[n], a.passes) for n in names], chunksize=16)):
+            texts[name] = text
     failed = []
     if a.check:
         import concurrent.futures

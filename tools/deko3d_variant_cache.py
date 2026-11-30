@@ -27,12 +27,43 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NO_HALVES = False  # ssasr-nx (2026-11-30): --no-census-halves
 UAM = os.path.join(ROOT, 'out', 'deko3d_tools', 'uam-build', 'uam.exe')
 TAG = b'uam110-sw8-bnx4\0'  # banjo_renut_deko3d.cpp kCacheTag (16 bytes with its terminator)
 DEFINE_RE = re.compile(r'#define SPIRV_CROSS_CONSTANT_ID_(\d+) (\S+)')
 
 
+def _fnv_lib():
+    """ssasr-nx (2026-11-30): out/fnv1a64.dll (tools/fnv1a64.c, built here with clang when it is not there) does the
+    same hash 80 times faster; without it, the loop below."""
+    import ctypes
+    dll = os.path.join(ROOT, 'out', 'fnv1a64.dll')
+    if not os.path.isfile(dll):
+        clang = 'C:/devkitPro/msys2/clang64/bin/clang.exe'
+        if os.path.isfile(clang):
+            import subprocess
+            subprocess.run([clang, '-O2', '-shared', os.path.join(ROOT, 'tools', 'fnv1a64.c'), '-o', dll],
+                           capture_output=True)
+    if not os.path.isfile(dll):
+        return None
+    try:
+        lib = ctypes.CDLL(dll)
+    except OSError:
+        return None
+    lib.fnv1a64.restype = ctypes.c_uint64
+    lib.fnv1a64.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    return lib
+
+
+_FNV = None
+
+
 def fnv1a64(data):
+    global _FNV
+    if _FNV is None:
+        _FNV = _fnv_lib() or False
+    if _FNV:
+        return _FNV.fnv1a64(bytes(data), len(data))
     h = 0xcbf29ce484222325
     for b in data:
         h ^= b
@@ -117,8 +148,15 @@ def read_cache(path):
 # bytes on, from 192: every specialised variant it made since the GPU rounds had 926, 932-944 from the next word, and
 # the console compiled the ones it drew; checked against the console's list 1109b: 208 holds the plain-fetch masks).
 # Version 7: sasrt_words[20] (constants 950-957 from [12]-[15], 958-973 from [16]-[19]).
-LIST_KEY_SIZES = {3: 184, 4: 192, 5: 216, 6: 264, 7: 296}
+# ssasr-nx (2026-11-30): version 8, sasrt_words[34]: [20]-[27] fetch constants 8-15's conversion words and 3D / cube
+# exponents (constants 1300 + r, 1316 + r, 1332 + r; ssasr_gpu_fetch_conversion_hi), [28]-[33] the scale codes of fetch
+# constants 0-15 (1350-1355; ssasr_gpu_fetch_scale_spec); [34] the pixel shader's constant 1360 (bit 0: pass sizert's
+# off half), [35] 0; then bound_fetch_words[16] (the vertex shader's 1361 + k: pass vfetch) and fetch_types_hi[12] (its
+# 1384-1395, the types + 1 of bound fetches 4-15).
+LIST_KEY_SIZES = {3: 184, 4: 192, 5: 216, 6: 264, 7: 296, 8: 472}
 OFF_SASRT_WORDS = 212
+OFF_BOUND_WORDS = OFF_SASRT_WORDS + 36 * 4
+OFF_TYPES_HI = OFF_BOUND_WORDS + 16 * 4
 LIST_KEY_SIZE = 184
 OFF_BOOL_MASK, OFF_BOOL_VALUES, OFF_BLEND_SKIP, OFF_OUTPUT_TRIM, OFF_ALPHA_FUNC = 108, 140, 172, 176, 180
 OFF_FETCH_TYPES, OFF_TESS_KIND, OFF_FETCH_PAD = 188, 204, 208
@@ -284,8 +322,12 @@ def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS):
         alpha_func = struct.unpack_from('<I', data, at + OFF_ALPHA_FUNC)[0] if version >= 4 else 0
         fetch_types = struct.unpack_from('<4I', data, at + OFF_FETCH_TYPES) if version >= 5 else (0, 0, 0, 0)
         tess_kind = struct.unpack_from('<I', data, at + OFF_TESS_KIND)[0] if version >= 5 else 0
-        sw = struct.unpack_from('<20I', data, at + OFF_SASRT_WORDS) if version >= 7 else (
-            struct.unpack_from('<12I', data, at + OFF_SASRT_WORDS) + (0,) * 8 if version >= 6 else (0,) * 20)  # sasrt-nx
+        sw = struct.unpack_from('<36I', data, at + OFF_SASRT_WORDS) if version >= 8 else (
+            struct.unpack_from('<20I', data, at + OFF_SASRT_WORDS) + (0,) * 16 if version >= 7 else (
+                struct.unpack_from('<12I', data, at + OFF_SASRT_WORDS) + (0,) * 24 if version >= 6 else (0,) * 36))
+        # ssasr-nx (2026-11-30, the shader census): the vertex shader's bound fetches (pass vfetch)
+        bound = struct.unpack_from('<16I', data, at + OFF_BOUND_WORDS) if version >= 8 else (0,) * 16
+        types_hi = struct.unpack_from('<12I', data, at + OFF_TYPES_HI) if version >= 8 else (0,) * 12
         # sasrt-nx (2026-11-08, sasrt_gpu_plain_fetches): the key's word after tess_kind (fetch_pad), constant 926
         plain = struct.unpack_from('<I', data, at + OFF_FETCH_PAD)[0] if version >= 5 else 0
         # sasrt-nx (2026-11-08, sasrt_gpu_clip_spec): the key's reserved word (after alpha_func), bit 3 clear: the draw
@@ -348,6 +390,35 @@ def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS):
                     spec[958 + r] = e3
                 if ec & 0x80:
                     spec[966 + r] = ec
+            # ssasr-nx (2026-11-30, ssasr_gpu_fetch_conversion_hi): fetch constants 8-15 likewise
+            for r in range(8, 16):
+                k = r - 8
+                field = (sw[20 + k // 2] >> (16 * (k & 1))) & 0xFFFF
+                if field & 0x8000:
+                    spec[1300 + r] = field
+                e3 = (sw[24 + k // 4] >> (8 * (k & 3))) & 0xFF
+                ec = (sw[26 + k // 4] >> (8 * (k & 3))) & 0xFF
+                if e3 & 0x80:
+                    spec[1316 + r] = e3
+                if ec & 0x80:
+                    spec[1332 + r] = ec
+            # ssasr-nx (2026-11-30, ssasr_gpu_fetch_scale_spec): the scale codes
+            for i in range(6):
+                if sw[28 + i]:
+                    spec[1350 + i] = sw[28 + i]
+            if sw[34] & 1:  # ssasr-nx (2026-11-30): ssasr_gpu_size_roundtrip's off half, constant 1360
+                spec[1360] = 1
+            if sw[34] & 4:  # ssasr-nx (2026-11-30): ssasr_gpu_pixel_origin_spec, constant 1378
+                spec[1378] = 1
+        if vs and sw[35]:  # ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec): constant 1377
+            spec[1377] = sw[35]
+        if vs:  # ssasr-nx (2026-11-30, the shader census): bound fetch k's word (1361 + k), types 4-15 (1380 + k)
+            for k in range(16):
+                if bound[k]:
+                    spec[1361 + k] = bound[k]
+            for k in range(12):
+                if types_hi[k]:
+                    spec[1384 + k] = types_hi[k]
         if no_clip:
             spec[929] = 0
         # blur-nx (2026-11-17): halo3-nx's target constants, as render/pipeline.cpp gives them: the gamma targets (924, the
@@ -363,6 +434,14 @@ def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS):
                 if mask[w] >> b & 1:
                     spec[1000 + w * 32 + b] = values[w] >> b & 1
         hashes = (f'{vs:016X}', f'{ps:016X}')
+        if version < 8:
+            # ssasr-nx (2026-11-30, the shader census): a list made before version 8 has no pixel origin or base index
+            # words; most draws have both 0 (constants 1378 and 1377, A/B 313 and 314), so its pipelines are made with
+            # them (the read-at-run-time variant is what a draw with another origin, or the A/B's off half, compiles)
+            if ps:
+                spec[1378] = 1
+            if vs:
+                spec[1377] = 1
         out.append((hashes, spec))
         if no_clip:
             # sasrt-nx (2026-11-08): the same pipeline with sasrt_gpu_clip_spec off (its A/B's off half, the round-off
@@ -374,7 +453,39 @@ def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS):
             out.append((hashes, {k: v for k, v in spec.items() if not 950 <= k <= 973}))
             out.append((hashes, {k: v for k, v in spec.items() if not 958 <= k <= 973}))
             out.append((hashes, {k: v for k, v in spec.items() if not 950 <= k <= 957}))
-        if any(mask) or alpha_func or tess_kind or any(fetch_types) or plain or no_clip or any(sw):
+        # ssasr-nx (2026-11-30): ssasr_gpu_fetch_conversion_hi's off half (A/B 306) and ssasr_gpu_fetch_scale_spec's
+        # (A/B 307), each alone, as the fifth round's halves above
+        if ps and any(1308 <= k <= 1347 for k in spec):
+            out.append((hashes, {k: v for k, v in spec.items() if not 1308 <= k <= 1347}))
+        if ps and any(1350 <= k <= 1355 for k in spec):
+            out.append((hashes, {k: v for k, v in spec.items() if not 1350 <= k <= 1355}))
+        # ssasr-nx (2026-11-30, the shader census): the off halves of A/B 308-315, each alone: a bound fetch word without
+        # its index (bit 5), layout (bit 6), byte order (bit 7, and bit 27 with it) or folded selects (bit 27), the types
+        # 4-15 read at run time, the pixel shader with 1360 = 1 (the size round trip kept) or without 1378 (the pixel
+        # origin read), and the vertex shader without 1377
+        def without(s, lo, hi, mask):  # noqa: E306
+            half = {k: (v & ~mask if lo <= k <= hi else v) for k, v in s.items()}
+            return {k: v for k, v in half.items() if not (lo <= k <= hi and not v)}
+        if not NO_HALVES and vs and any(1361 <= k <= 1376 for k in spec):
+            for bits in (32, 64, 128 | (1 << 27), 1 << 27):
+                out.append((hashes, without(spec, 1361, 1376, bits)))
+        if not NO_HALVES and vs and any(1384 <= k <= 1395 for k in spec):
+            out.append((hashes, {k: v for k, v in spec.items() if not 1384 <= k <= 1395}))
+        if not NO_HALVES and ps and spec.get(926, 0) and not spec.get(1360, 0):
+            out.append((hashes, {**spec, 1360: 1}))
+        if not NO_HALVES and ps and spec.get(1378, 0):
+            out.append((hashes, {k: v for k, v in spec.items() if k != 1378}))
+        if not NO_HALVES and vs and spec.get(1377, 0):
+            out.append((hashes, {k: v for k, v in spec.items() if k != 1377}))
+        # A/B 316: the whole batch off at once (none of its words; the pixel shader's 1360 = 1)
+        batch = lambda k: 1308 <= k <= 1347 or 1350 <= k <= 1355 or 1361 <= k <= 1395 or k in (1377, 1378)  # noqa: E731
+        if not NO_HALVES and any(batch(k) for k in spec):
+            off = {k: v for k, v in spec.items() if not batch(k)}
+            if ps and spec.get(926, 0):
+                off[1360] = 1
+            out.append((hashes, off))
+        if (any(mask) or alpha_func or tess_kind or any(fetch_types) or plain or no_clip or any(sw) or any(bound) or
+                any(types_hi)):
             out.append((hashes, tail))  # the generic pipeline a specialised key draws with until it is built
         made = [spec]
         if not alpha_func and ps:
@@ -508,11 +619,15 @@ def main():
                     help="write every variant as '<vs|ps>_<HASH> <id>=<value>,...' (the constants that differ from the "
                          "shader's defaults, ids ascending): the banjo-nx installer's list. Metadata only (shader hashes "
                          "and numbers); each line is checked to give its key again from the GLSL")
+    ap.add_argument('--no-census-halves', action='store_true',
+                    help='ssasr-nx (2026-11-30): leave out the off halves of A/B 308-315 (a base cache; a first run '
+                         'records the keys the A/B asks for)')
     ap.add_argument('--runtime-log', action='append', default=[],
                     help="a console's renut log: the run-time variants it names (base size and hash) are added")
     a = ap.parse_args()
-    global ROUND_GUESS
+    global ROUND_GUESS, NO_HALVES
     ROUND_GUESS = a.round_guess
+    NO_HALVES = a.no_census_halves
 
     glsl_cache = {}
     signature = {}  # name -> 'size:mtime_ns' of the GLSL file (the key memo below is by it)

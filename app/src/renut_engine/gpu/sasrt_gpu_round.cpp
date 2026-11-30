@@ -767,7 +767,21 @@ const char *AbName(int target) {
   for (int i = 0; i < kCount; ++i)
     if (AbTargetOf(i) == target)
       return kNames[i];
-  return nullptr;
+  // ssasr-nx (2026-11-30, the shader-cost goal's batch 1; render/draw.cpp, tools/deko3d_glsl_opt.py): its own numbers.
+  switch (target) {
+  case 306: return "fetch constants 8-15's conversion words as constants (ssasr_gpu_fetch_conversion_hi)";
+  case 307: return "fetch constants 0-15's scale codes as constants (ssasr_gpu_fetch_scale_spec)";
+  case 308: return "bound vertex fetches' fetch index as a constant (ssasr_gpu_vfetch_index)";
+  case 309: return "bound vertex fetches' offset and stride as constants (ssasr_gpu_vfetch_layout)";
+  case 310: return "bound vertex fetches' byte order as a constant (ssasr_gpu_vfetch_order)";
+  case 311: return "bound vertex fetches 4-15's types as constants (ssasr_gpu_vfetch_types_hi)";
+  case 312: return "the texel step's size round trip left out where the scale code is 0 (ssasr_gpu_size_roundtrip)";
+  case 313: return "the pixel origin known (0, 0) (ssasr_gpu_pixel_origin_spec)";
+  case 314: return "the host vertex index's offset known 0 (ssasr_gpu_base_index_spec)";
+  case 315: return "the byte order's selects folded (ssasr_gpu_vfetch_order_select)";
+  case 316: return "the shader-cost batch 1 (306-315) all at once";
+  default: return nullptr;
+  }
 }
 
 std::string Report() {

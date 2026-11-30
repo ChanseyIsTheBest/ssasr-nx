@@ -1987,3 +1987,87 @@ moot: a cache of the whole call never hits across frames (the constants), so its
 keeps its line as a comment (with how to wire it), 8246AC00 stays a bulk copy as in 1.0.0, and the hook observer is
 behind CMake SSASR_MEMO (OFF). The census (SSASR_READ_CENSUS, OFF) and both are PC tools: nothing changes in the Switch
 build but the inert pch block and the empty headers.
+
+## The shader census and batch 1 of the shader-cost goal (2026-11-30; the user: "run the shader census please work independently to implement shader optimisations", "make sure you includ emultiple things to test on console at once please", "i want 8 more shader optimisations before you a/b on cnsole please", then 22:30: "could you work independently on reducing shader costs for 12 hours please try and work in batches of 10 the console is on and available for you")
+
+### What the census measured (PC, uam; the console's 1.0.0 list and cache index)
+
+- Live variants only: a variant counts when its key (FNV-1a 64 of its text from the 1.0.0 tree) is in the console's
+  own cache index (tools/deko3d_live_stats.py, deko3d_live_variant.py, deko3d_tgsi_census.py; the variant tool makes
+  many more for the installer: generic fallbacks, A/B off halves, guesses). Kinds in the list: 1x (926 bit 31: 26,774
+  entries), scaled (612 / 837 lines: 6,279), generic (42,448: what a draw uses while its own variant compiles).
+- The 1.0.0 list's race variants of the heaviest pixel shaders are 1x ones (1A491BCB40E63231, 3DD6E60433C4DB4A,
+  073639875A1BFB3A have no scaled live variant): recorded in the 720-line runs before the 612 / 837 settings.
+- What uam leaves (its final nv50 IR, UAM_IR_DEBUG=1): a specialised pixel variant is one basic block of ~330
+  instructions, mostly the game's own arithmetic (mad 70, mul 61, add 47, interpolation 25 a variant); the backend
+  already merges repeated per-tap work inside a block (no duplicate expression, no duplicate fetch), so a GLSL-level
+  hoist or CSE gains nothing. The translator's own work left: the texel step's size round trip (312), the FLT_MAX clamps
+  of rcp / rsq (9.4 instructions a variant; needed: a NaN gives -FLT_MAX there), the stacked layer's clamp, and the
+  moves that build each 2D-array fetch's coordinates (two a tap: the heaviest shader's 12 shadow taps, 24 of its 311).
+- Vertex shaders were the bigger gap: the 52 memory-fetch vertex shaders (Renut's vfetchBound: inputs the declaration
+  places, 223 sites) decode every bound fetch at run time: the fetch slot's word through a computed index (four
+  constant-buffer loads and a select chain), its byte order (one of four swaps of every word), the address multiply,
+  and for fetches 4-15 the type (a switch over fifteen formats; banjo's fetchspec gives 0-3 constants):
+  vs_96727A5250534911's live variant 1,669 instructions.
+
+### Tried and dropped
+
+- Texture sizes as floats from the size buffer (plume writing float copies at entry 64 + e): the integer-to-float
+  conversion it removes is also the constant buffer read (MUFU.RCP cannot read c[] directly), so each became a move;
+  the heaviest shader went 307 to 314 (CSE broken where some uses changed and others did not). Reverted.
+- One address per bound fetch element (((base + a) >> 2) + j for its four words): -1.4 % on those variants, but equal
+  to the original only while base + a + 4j does not wrap 2^32 (the mask that makes it exact undoes the gain).
+- The 2D-array layer clamp (GLSL clamps array layers itself): the size it clamps to comes from the 3D view's binding
+  and the fetch from the stacked view's, equal by how the stacked texture is made but not provable in the shader.
+- Vector constant loads for bone rows (four LDC to one): nouveau turns wide constant loads off on Maxwell ("wide loads
+  crash"). The memexport window search's length: a size-0 window never matches only while the address does not wrap.
+- Already there: depth-only draws skip their pixel shader (banjo_gpu_depth_only); SMAA masks its weight pass to edges;
+  the depth resolve shader is one load and a few ALU operations (its 3 ms are bandwidth and transitions).
+
+### Batch 1: ten items (exact, on by default, each its own switch and A/B number)
+
+Code: tools/deko3d_glsl_opt.py passes fetchconv (8-15), scalespec, sizert, porigin, vfetch; render/draw.cpp
+(SasrtSpecWordsOf, BoundSpecWords, FetchSpecWords, the kept spec answers); render/pipeline.cpp / pipeline.h (list
+version 8: sasrt_words[36], bound_fetch_words[16], fetch_types_hi[12]: a 472-byte key, a version 7 list converted);
+tools/deko3d_variant_cache.py (version 8 keys, the new off halves, and for a version 7 list the common words guessed:
+1377 = 1 and 1378 = 1). uam instructions, live variants of the console's 1.0.0 list (scaled ones with every scale code
+0 known; vertex words guessed: index 64 + 2k, offset k, stride 8, order 2):
+
+| A/B | switch | what | constants | measured |
+|---|---|---|---|---|
+| 306 | ssasr_gpu_fetch_conversion_hi | fetch constants 8-15's sign / gamma / exponent words | 1308-1347 | with 307: -6.7 % on 494 scaled variants (heaviest shaders -8 to -13 %) |
+| 307 | ssasr_gpu_fetch_scale_spec | fetch constants 0-15's resolution scale codes | 1350-1355 | (with 306) |
+| 308 | ssasr_gpu_vfetch_index | a bound fetch's fetch index | 1361 + k bits 0-5 | -15.6 % on the 36 memory-fetch vertex variants |
+| 309 | ssasr_gpu_vfetch_layout | its offset and stride | 1361 + k bits 6, 8-23 | -3.9 % |
+| 310 | ssasr_gpu_vfetch_order | its slot's byte order | 1361 + k bits 7, 24-25 | -5.5 % |
+| 311 | ssasr_gpu_vfetch_types_hi | the types of bound fetches 4-15 | 1384-1395 | -18.7 % |
+| 312 | ssasr_gpu_size_roundtrip | the texel step's size round trip where the code is known 0 | 1360 = 1 in the off half | -1.0 % on 1,491 1x variants; -0.9 points more on scaled |
+| 313 | ssasr_gpu_pixel_origin_spec | the pixel origin known (0, 0) | 1378 | about 1 instruction where read (27 % of 1x variants) |
+| 314 | ssasr_gpu_base_index_spec | the host vertex index's offset known 0 | 1377 | -0.3 % on the vertex variants that add it |
+| 315 | ssasr_gpu_vfetch_order_select | the byte order's selects folded (dk_selk) | 1361 + k bit 27 | -2.5 points more with 310 |
+
+Together: pixel -1.0 % (1x) and -7.7 % (scaled); vertex -47.0 % on the memory-fetch variants (11,891 to 6,301; the
+heaviest 1,669 to 598), the other 249 live vertex variants unchanged (no cost where a pattern is absent).
+
+Notes on exactness:
+- 308-311 / 315: each word is the value the shader reads from this draw's constants (the index 64-95, offset and
+  stride below 256 dwords, the slot's bits 0-1, the type word); the kept spec answers (SpecInputsSame) recompute the
+  words when a line of the shared constants they read was written, and FetchSpecDiffers / MakeKey carry them on every
+  fast path. 315 only changes the form of a select whose condition is a constant then (c ? a : b for mix(b, a, c)).
+- 312: float(uint(roundEven(float(u) / 1.0))) is float(u) for every u (float(u) is integral; 2^32 saturates to 2^32 -
+  1, whose float is 2^32 again); applied only where the uvec goes straight into a float conversion (vec2(uvec2(..).xy),
+  vec3(uvec3(uvec2(..), z))) and the size is unsigned.
+- 313: x - 0.0 is x for every x; the draw sets 1378 only for an origin of +0.0 (a -0.0 would not be an identity).
+- 1360 and 1378 are separate constants so the ~5,000 shaders with a size round trip do not get a new variant whenever
+  the origin is 0.
+
+Checks: every one of the 6,748 shaders compiles with the new passes (deko3d_glsl_opt.py --check, the default and
+alpha variants); the 423 shaders the passes changed in a sample (all 411 vertex shaders, 409 pixel shaders) compile
+with the new constants set (1x, scaled, each item's off half). PC build and the Switch A/B build (app/out/switch-ab:
+1.0.0's options with SSASR_NO_AB off, release shaders, no PGO / LTO) link.
+
+The console (2026-11-30 23:25-, the A/B test NRO app/out/switch-ab with the 1.0.0 GLSL package and cache first, so
+its version 8 pipeline list records the new words, then the new package): GPU 18-23 ms a frame at 1088x612 handheld,
+38-48 fps (the game thread's), Seaside Hill (Grand Prix, the Chao Cup's race 1). Single 10 s A/B windows of items that
+were no-ops there (the old GLSL) swung by 1.5-5.6 ms, the track's sections being different in each half: the
+measurement run takes the batch as one target (A/B 316, every item of 306-315 off at once) with 2 s halves.

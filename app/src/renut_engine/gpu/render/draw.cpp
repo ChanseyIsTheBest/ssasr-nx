@@ -7928,13 +7928,78 @@ const u32 *BoolSpecMask(const ShaderRecord *r) {
 struct FetchSpec {
   u32 types[4];
   u32 kind;
+  // ssasr-nx (2026-11-30, the shader census): PipelineKey::bound_fetch_words and fetch_types_hi (BoundSpecWords)
+  u32 bound[16];
+  u32 types_hi[12];
 };
+// ssasr-nx (2026-11-30, the shader census; A/B 308-311): a vertex shader's bound fetches (an input the declaration
+// places: SharedConstants.bound_fetch[k], DescribeBoundFetches) read, per vertex, the fetch slot's word through an index
+// computed at run time (four constant-buffer loads and a select chain), its byte order (one of four swaps of every word
+// fetched), the address from the index, offset and stride (a 32-bit multiply), and for k > 3 the type (a switch over
+// fifteen formats; banjo_gpu_fetch_spec gives 0-3 constants 920-923). The race's 52 memory-fetch vertex shaders have 223
+// such fetches. As constants of the draw (1361 + k, 1380 + k; tools/deko3d_glsl_opt.py pass vfetch) their live variants
+// compile to 44 % fewer instructions (uam: 11,891 to 6,651 over 36 variants; the heaviest 1,669 to 615). Each value is
+// the one the shader would read: the same vertices.
+REXCVAR_DEFINE_BOOL(ssasr_gpu_vfetch_index, true, "SSASR/GPU",
+                    "deko3d renderer: a vertex shader's bound fetches' fetch index as a constant of the draw (1361 + k "
+                    "bits 0-5; same vertices, A/B 308). false: read at run time")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_gpu_vfetch_layout, true, "SSASR/GPU",
+                    "deko3d renderer: a vertex shader's bound fetches' offset and stride as constants of the draw (1361 + "
+                    "k bits 6 and 8-23; same vertices, A/B 309). false: read at run time")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_gpu_vfetch_order, true, "SSASR/GPU",
+                    "deko3d renderer: the byte order of a vertex shader's bound fetches' slots as a constant of the draw "
+                    "(1361 + k bits 7 and 24-25; same vertices, A/B 310). false: read at run time")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_gpu_vfetch_order_select, true, "SSASR/GPU",
+                    "deko3d renderer: with a bound fetch's byte order known (ssasr_gpu_vfetch_order), its swap's selects "
+                    "as ternaries the compiler folds (1361 + k bit 27; uam left mix()'s dead selects: 7 instructions a "
+                    "shader; same vertices, A/B 315). false: as mix()")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_gpu_vfetch_types_hi, true, "SSASR/GPU",
+                    "deko3d renderer: the types of a vertex shader's bound fetches 4-15 as constants of the draw "
+                    "(1384-1395), as banjo_gpu_fetch_spec does for 0-3 (same vertices, A/B 311). false: read at run time")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// The words, for bound fetch entries this draw set (fetch index 64-95; others stay read at run time). Exact: the index
+// (the slot word's place 576 + 4 * index), offset and stride below 256 dwords, the slot's bits 0-1 and the type word,
+// each as the shader reads it from this draw's constants.
+[[gnu::noinline]] void BoundSpecWords(const SharedConstants &sc, int ab_off, u32 bound[16], u32 types_hi[12]) {
+  static const bool index_on = REXCVAR_GET(ssasr_gpu_vfetch_index), layout_on = REXCVAR_GET(ssasr_gpu_vfetch_layout),
+                    order_on = REXCVAR_GET(ssasr_gpu_vfetch_order), types_on = REXCVAR_GET(ssasr_gpu_vfetch_types_hi),
+                    select_on = REXCVAR_GET(ssasr_gpu_vfetch_order_select);
+  if (!IsDeko3D())  // the deko3d GLSL's passes
+    return;
+  // ssasr-nx (2026-11-30): A/B 316, the whole of batch 1 off at once
+  const bool batch = ab_off != 316;
+  const bool i_on = batch && index_on && ab_off != 308, l_on = batch && layout_on && ab_off != 309,
+             o_on = batch && order_on && ab_off != 310, t_on = batch && types_on && ab_off != 311,
+             s_on = batch && select_on && ab_off != 315;
+  static_assert(kMaxBoundFetches == 16);
+  for (u32 k = 0; k < kMaxBoundFetches; ++k) {
+    const u32 *e = sc.bound_fetch[k];
+    if (e[0] < 64 || e[0] > 95)
+      continue;
+    u32 w = 0;
+    if (i_on)
+      w |= 32u | (e[0] - 64);
+    if (l_on && e[1] < 256 && e[2] < 256)
+      w |= 64u | (e[1] << 8) | (e[2] << 16);
+    if (o_on)
+      w |= 128u | ((sc.vertex_fetch_slots[e[0]] & 3u) << 24) | (s_on ? 1u << 27 : 0u);
+    bound[k] = w;
+    if (k >= 4 && t_on)
+      types_hi[k - 4] = e[3] + 1;
+  }
+}
 // vivapinata-nx (2026-11-12, the shader round; A/B 150): with vivapinata_shader_round the types for every draw whose vertex
 // shader has bound fetches, not only the tessellated ones (DescribeBoundFetches wrote them before both key paths call
 // this): such a shader decodes its vertex data from memory in every format its fetches could have (98381523's vertex
 // shaders: 1,561 instructions, about 205 with the type known). The off half of A/B 150: as before (tessellated only).
 FetchSpec FetchSpecWords(const SharedConstants &sc, const ShaderRecord &vs, bool per_instance, int ab_off) {
   FetchSpec s{};
+  if (DrawSummaryOf(vs).bound_fetches)  // ssasr-nx (2026-11-30): apart from banjo_gpu_fetch_spec's switches below
+    BoundSpecWords(sc, ab_off, s.bound, s.types_hi);
   if (!banjo::renut_gpu::FetchSpecOn() || ab_off == 83)  // A/B 83 here (69 in vivapinata-nx)
     return s;
   static const bool round_on = REXCVAR_GET(vivapinata_shader_round);
@@ -7950,7 +8015,9 @@ FetchSpec FetchSpecWords(const SharedConstants &sc, const ShaderRecord &vs, bool
 }
 bool FetchSpecDiffers(const PipelineKey &key, const FetchSpec &s) {
   // banjo-nx (2026-11-21): inline (a memcmp call at every fast draw before)
-  return key.tess_kind != s.kind || !SameBytes<sizeof(s.types)>(key.fetch_types, s.types);
+  return key.tess_kind != s.kind || !SameBytes<sizeof(s.types)>(key.fetch_types, s.types) ||
+         !SameBytes<sizeof(s.bound)>(key.bound_fetch_words, s.bound) ||  // ssasr-nx (2026-11-30)
+         !SameBytes<sizeof(s.types_hi)>(key.fetch_types_hi, s.types_hi);
 }
 
 // sasrt-nx (2026-11-08, sasrt_gpu_clip_spec; the second GPU round): PipelineKey::reserved bit 3, set when the draw's
@@ -8017,7 +8084,9 @@ inline u32 SasrtClipBit(const SharedConstants &sc) {
 //       vertex shader's constant buffer holds it (its literal's if it defines one; byte-swapped and NaN-flushed as
 //       CopyAndSwapGroup uploads it) is [9], [10] or [11] (941-943), by its order among the set bits (three at most)
 struct SasrtSpecWords {
-  u32 w[20];  // sasrt-nx (2026-11-09, the fifth round): [12]-[19] constants 950-973
+  // sasrt-nx (2026-11-09, the fifth round): [12]-[19] constants 950-973; ssasr-nx (2026-11-30): [20]-[27] 1308-1347,
+  // [28]-[33] 1350-1355, [34] bit 0 1360 (ssasr_gpu_size_roundtrip off) and bit 2 1378 (the pixel origin 0), [35] 1377
+  u32 w[36];
 };
 static_assert(sizeof(SasrtSpecWords::w) == sizeof(PipelineKey::sasrt_words));
 // banjo-nx (2026-11-21, the user's "make the spec words cheaper"; A/B 172): the spec answers of the draw that made them
@@ -8036,7 +8105,8 @@ constexpr u32 kSpecLines =
     SharedLinesOf(offsetof(SharedConstants, resolution_scale), sizeof(SharedConstants::resolution_scale)) |
     SharedLinesOf(offsetof(SharedConstants, user_clip_planes), sizeof(SharedConstants::user_clip_planes)) |
     SharedLinesOf(offsetof(SharedConstants, tessellation), sizeof(SharedConstants::tessellation)) |
-    SharedLinesOf(offsetof(SharedConstants, bound_fetch), sizeof(SharedConstants::bound_fetch));
+    SharedLinesOf(offsetof(SharedConstants, bound_fetch), sizeof(SharedConstants::bound_fetch)) |
+    SharedLinesOf(offsetof(SharedConstants, pixel_origin), sizeof(SharedConstants::pixel_origin));  // ssasr-nx
 // When one of those lines was written, the words the answers read are compared, masked to the bits they read
 // (SpecInputsSame): the lines also hold what changes at most draws and the answers do not read (the fetch slots' copy
 // offsets, vertex_fetch_bytes, the texture words' slot numbers). Read, of fetch constant r of either shader:
@@ -8045,7 +8115,7 @@ constexpr u32 kSpecLines =
 // 0-1; and tessellation[0], bound_fetch[0-3][3], user_clip_planes[0], resolution_scale, screen_space, depth_remap[0].
 constexpr u32 kSpecTextureBits = 0x1FF00000u;
 constexpr u32 kSpecSamplerBits = 0x000FE000u;
-constexpr u32 kSpecScalars = 12;
+constexpr u32 kSpecScalars = 15;  // ssasr-nx (2026-11-30): + pixel_origin[0-1] and tessellation[3]
 struct SpecKeep {
   bool valid = false;
   const ShaderCacheEntry *vs_entry = nullptr, *ps_entry = nullptr;
@@ -8073,6 +8143,8 @@ void ForgetSpecKeepLocked() { g_spec_keep.valid = false; }
   std::memcpy(out + 9, &sc.resolution_scale, 4);
   out[10] = sc.screen_space;
   std::memcpy(out + 11, &sc.depth_remap[0], 4);
+  std::memcpy(out + 12, sc.pixel_origin, 8);  // ssasr-nx (2026-11-30, ssasr_gpu_pixel_origin_spec)
+  out[14] = sc.tessellation[3];               // ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec)
 }
 // The words read, kept with the answers made (fetches and memory_fetches set).
 [[gnu::noinline]] void SpecKeepInputs(SpecKeep &k, const SharedConstants &sc) {
@@ -8105,6 +8177,14 @@ void ForgetSpecKeepLocked() { g_spec_keep.valid = false; }
   SpecScalarsOf(sc, now);
   for (u32 j = 0; j < kSpecScalars; ++j)
     d |= now[j] ^ k.scalars[j];
+  // ssasr-nx (2026-11-30): the bound fetch words read all sixteen entries and their slots' byte order: made again here
+  // (they read only those) and compared with the kept ones.
+  if (d == 0 && k.bound_fetches) {
+    u32 bound[16] = {}, types_hi[12] = {};
+    BoundSpecWords(sc, k.ab, bound, types_hi);
+    if (!SameBytes<sizeof(bound)>(bound, k.fetch.bound) || !SameBytes<sizeof(types_hi)>(types_hi, k.fetch.types_hi))
+      return false;
+  }
   return d == 0;
 }
 // sasrt-nx (2026-11-08, sasrt_gpu_export_format_spec): [8]-[11] (cold: export shaders only).
@@ -8138,6 +8218,66 @@ void ForgetSpecKeepLocked() { g_spec_keep.valid = false; }
     sasrt::gpu_round::Count(sasrt::gpu_round::kExportFmtSpec);
   }
 }
+// ssasr-nx (2026-11-30, the shader census; A/B 306): sasrt_gpu_fetch_conversion_spec and _exp_3d_spec for fetch
+// constants 8-15 as well. SSASR's pixel shaders read fetch constant 12 (its stacked shadow texture, sampled about 25 times
+// a pixel) and 14-15, and each sample chose among the sign, gamma and exponent conversions at run time: 5,799 of its
+// 6,337 pixel shaders. With the draw's words as constants (1308-1315, 1324-1331, 1340-1347; tools/deko3d_glsl_opt.py pass
+// fetchconv), the race's heaviest shaders compile to 29-37 % fewer instructions (uam, their console variants). The same
+// operations on the same values: the same pixels.
+REXCVAR_DEFINE_BOOL(ssasr_gpu_fetch_conversion_hi, true, "SSASR/GPU",
+                    "deko3d renderer: fetch constants 8-15's sign, gamma and exponent words as constants of the draw "
+                    "(1308-1347), as sasrt_gpu_fetch_conversion_spec and sasrt_gpu_fetch_exp_3d_spec do for 0-7 (same "
+                    "pixels; A/B 306). false: read at run time")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+[[gnu::always_inline]] inline bool SsasrFetchConvHiOn() {
+  static const bool on = REXCVAR_GET(ssasr_gpu_fetch_conversion_hi);
+  return on && banjo::renut_gpu::g_ab_off_plain != 306 && banjo::renut_gpu::g_ab_off_plain != 316;
+}
+// ssasr-nx (2026-11-30, the shader census; A/B 307): each fetch's resolution scale code as a constant of the draw. A
+// texture word's bits 26-28 say how its guest size relates to the image's (render targets drawn at the internal
+// resolution); the shaders turn the code into a factor through a seven-way select at every fetch, for the half-texel
+// offset and the size. sasrt_gpu_one_x folds them only for a draw at exactly 1x, never at SSASR's 612 / 837 lines (nor
+// in any port at another resolution than its game's). With the codes of fetch constants 0-15 as constants (1350-1355;
+// tools/deko3d_glsl_opt.py pass scalespec) each select folds: the race's heaviest shaders 16-20 % fewer instructions
+// (uam, their console variants), some fewer registers. The same values: the same pixels.
+REXCVAR_DEFINE_BOOL(ssasr_gpu_fetch_scale_spec, true, "SSASR/GPU",
+                    "deko3d renderer: fetch constants 0-15's texture scale codes (2D, 3D and cube words) as constants "
+                    "of the draw (1350-1355), at any resolution (sasrt_gpu_one_x folds them at 1x only); same pixels "
+                    "(A/B 307). false: read at run time")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+[[gnu::always_inline]] inline bool SsasrScaleSpecOn() {
+  static const bool on = REXCVAR_GET(ssasr_gpu_fetch_scale_spec);
+  return on && banjo::renut_gpu::g_ab_off_plain != 307 && banjo::renut_gpu::g_ab_off_plain != 316;
+}
+// ssasr-nx (2026-11-30, the shader census; A/B 312): a fetch's texel step divides by the texture's size at the draw's
+// scale, `uvec2(roundEven(vec2(SIZE) / factor))` back to float: two conversions each way and a round a fetch constant.
+// banjo-nx's onexsize drops that round trip at 1x for one of the translator's forms; most fetches (2D from a uvec3 size,
+// stacked, 3D: 130,000 places) kept it, in the race's 1x variants too. Where the scale code is known 0 (1x, or
+// ssasr_gpu_fetch_scale_spec's word) the factor is 1.0 and the round trip gives the float size back for every size, so
+// tools/deko3d_glsl_opt.py pass sizert uses the float size there: the same values. Constant 1360 bit 0 keeps it (off).
+REXCVAR_DEFINE_BOOL(ssasr_gpu_size_roundtrip, true, "SSASR/GPU",
+                    "deko3d renderer: a texel step's float size without its integer round trip where the texture's scale "
+                    "code is known 0 (same pixels; A/B 312). false: the round trip kept (pixel constant 1360 = 1)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+[[gnu::always_inline]] inline bool SsasrSizeRoundTripOn() {
+  static const bool on = REXCVAR_GET(ssasr_gpu_size_roundtrip);
+  return on && banjo::renut_gpu::g_ab_off_plain != 312 && banjo::renut_gpu::g_ab_off_plain != 316;
+}
+// ssasr-nx (2026-11-30, the shader census; A/B 313): the translator's pixel position (the Xenos VPOS input, read by
+// 1,905 of SSASR's pixel shaders) subtracts the draw's pixel origin (pixel_origin: a draw predicated to one tile has the
+// tile's corner), (0, 0) for every other draw. Constant 1378 = 1 says so (tools/deko3d_glsl_opt.py pass porigin): x -
+// 0.0 is x for every x, so the subtractions go. About one instruction a variant that reads it.
+REXCVAR_DEFINE_BOOL(ssasr_gpu_pixel_origin_spec, true, "SSASR/GPU",
+                    "deko3d renderer: a draw's pixel origin known (0, 0) in its pixel shader (constant 1378; same "
+                    "pixels, A/B 313). false: read at run time")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// ssasr-nx (2026-11-30, the shader census; A/B 314): the word the host vertex index lacks of the guest's
+// (tessellation[3]: the first vertex of a draw without indices) is 0 in most draws; constant 1377 bit 0 says so to the
+// vertex shaders that add it (60 of them, the memory-fetch ones among them; pass vfetch). Exact: + 0u.
+REXCVAR_DEFINE_BOOL(ssasr_gpu_base_index_spec, true, "SSASR/GPU",
+                    "deko3d renderer: the host vertex index's offset known 0 in the vertex shader (constant 1377 bit 0; "
+                    "same vertices, A/B 314). false: read at run time")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 [[gnu::always_inline]] inline SasrtSpecWords SasrtSpecWordsOf(const SharedConstants &sc, const ShaderCacheEntry *vs_entry,
                                                               const ShaderCacheEntry *ps_entry,
                                                               const FloatConstants *vsc = nullptr,
@@ -8251,6 +8391,55 @@ void ForgetSpecKeepLocked() { g_spec_keep.valid = false; }
       s.w[18 + r / 4] |= (0x80u | ((sc.texture_indices[2][r] >> 20) & 63u)) << (8 * (r & 3));
     }
   }
+  // ssasr-nx (2026-11-30, ssasr_gpu_fetch_conversion_hi): [20]-[27], fetch constants 8-15 as [12]-[19] hold 0-7.
+  if (ps_entry && (ps_entry->textureFetchMask & 0xFF00u) && SsasrFetchConvHiOn()) {
+    const u32 hi = ps_entry->textureFetchMask & 0xFF00u;
+    if (On(sasrt::gpu_round::kFetchConvSpec)) {
+      for (u32 bits = hi; bits; bits &= bits - 1) {
+        const u32 r = u32(std::countr_zero(bits)), k = r - 8;
+        const u32 sampler = sc.sampler_indices[r], word = sc.texture_indices[0][r];
+        const u32 field = 0x8000u | ((sampler >> 16) & 15u) | ((sampler >> 13) & 7u) << 4 | ((word >> 20) & 63u) << 7;
+        s.w[20 + k / 2] |= field << (16 * (k & 1));
+      }
+    }
+    if (On(sasrt::gpu_round::kFetchExpSpec)) {
+      for (u32 bits = hi; bits; bits &= bits - 1) {
+        const u32 r = u32(std::countr_zero(bits)), k = r - 8;
+        s.w[24 + k / 4] |= (0x80u | ((sc.texture_indices[1][r] >> 20) & 63u)) << (8 * (k & 3));
+        s.w[26 + k / 4] |= (0x80u | ((sc.texture_indices[2][r] >> 20) & 63u)) << (8 * (k & 3));
+      }
+    }
+  }
+  // ssasr-nx (2026-11-30, ssasr_gpu_fetch_scale_spec): [28]-[33], the scale codes of fetch constants 0-15's 2D, 3D and
+  // cube words (4 bits each: 8 | the code). Known only for the codes whose factor the shader then divides by exactly as
+  // before: 0 (1.0), 3 (2.0), 5 (4.0) and 4 / 6 (the heights over 720 from the constant buffer, still read at run time);
+  // codes 1, 2 and 7 (2/3, 3/2, 4/3) stay read at run time, so a reciprocal the compiler would fold never replaces the
+  // GPU's own.
+  if (ps_entry && (ps_entry->textureFetchMask & 0xFFFFu) && SsasrScaleSpecOn()) {
+    constexpr u32 kExactCodes = (1u << 0) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6);
+    for (u32 bits = ps_entry->textureFetchMask & 0xFFFFu; bits; bits &= bits - 1) {
+      const u32 r = u32(std::countr_zero(bits)), shift = 4 * (r & 7);
+      for (u32 d = 0; d < 3; ++d) {
+        const u32 code = (sc.texture_indices[d][r] >> 26) & 7u;
+        if (kExactCodes >> code & 1u)
+          s.w[28 + 2 * d + r / 8] |= (8u | code) << shift;
+      }
+    }
+  }
+  // ssasr-nx (2026-11-30, ssasr_gpu_size_roundtrip): [34] bit 0, the pixel shader's constant 1360 in the off half.
+  if (ps_entry && (ps_entry->textureFetchMask & 0xFFFFu) && !SsasrSizeRoundTripOn())
+    s.w[34] |= 1u;
+  // ssasr-nx (2026-11-30, ssasr_gpu_pixel_origin_spec): [34] bit 2 (constant 1378), the pixel origin is (0, 0).
+  static const bool origin_on = REXCVAR_GET(ssasr_gpu_pixel_origin_spec);
+  if (ps_entry && origin_on && banjo::renut_gpu::g_ab_off_plain != 313 && banjo::renut_gpu::g_ab_off_plain != 316 &&
+      sc.pixel_origin[0] == 0.0f &&
+      sc.pixel_origin[1] == 0.0f && !std::signbit(sc.pixel_origin[0]) && !std::signbit(sc.pixel_origin[1]))
+    s.w[34] |= 4u;
+  // ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec): [35] bit 0, the vertex shader's constant 1377: tessellation[3] is 0.
+  static const bool base_on = REXCVAR_GET(ssasr_gpu_base_index_spec);
+  if (vs_entry && base_on && banjo::renut_gpu::g_ab_off_plain != 314 && banjo::renut_gpu::g_ab_off_plain != 316 &&
+      sc.tessellation[3] == 0)
+    s.w[35] |= 1u;
   return s;
 }
 
@@ -8261,6 +8450,10 @@ PipelineKey MakeKey(const GuestDevice &device, const ShaderRecord *vs, const Sha
   std::memset(&key, 0, sizeof(key));
   std::memcpy(key.fetch_types, fetch_spec.types, sizeof(key.fetch_types));  // banjo-nx (banjo_gpu_fetch_spec)
   key.tess_kind = fetch_spec.kind;
+  static_assert(sizeof(key.bound_fetch_words) == sizeof(fetch_spec.bound) &&
+                sizeof(key.fetch_types_hi) == sizeof(fetch_spec.types_hi));
+  std::memcpy(key.bound_fetch_words, fetch_spec.bound, sizeof(key.bound_fetch_words));  // ssasr-nx (2026-11-30)
+  std::memcpy(key.fetch_types_hi, fetch_spec.types_hi, sizeof(key.fetch_types_hi));
   // banjo-nx (banjo_gpu_bool_spec): the draw's values of the bools its shaders specialise (the same words the shaders
   // read at run time, SharedConstants.booleans).
   if (banjo::renut_gpu::BoolSpecOn()) {
@@ -12248,6 +12441,8 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
     const FetchSpec vf = FetchSpecWords(sc, *vs, geometry.per_instance, ab_off);
     const SasrtSpecWords vw = SasrtSpecWordsOf(sc, vs->entry, ps_entry, &vs_constants, &targets);
     if (vf.kind != sk.fetch.kind || std::memcmp(vf.types, sk.fetch.types, sizeof(vf.types)) != 0 ||
+        std::memcmp(vf.bound, sk.fetch.bound, sizeof(vf.bound)) != 0 ||  // ssasr-nx (2026-11-30)
+        std::memcmp(vf.types_hi, sk.fetch.types_hi, sizeof(vf.types_hi)) != 0 ||
         SasrtPlainFetchMask(sc, ps_entry, vs->entry) != sk.plain || SasrtClipBit(sc) != sk.clip ||
         std::memcmp(vw.w, sk.words.w, sizeof(vw.w)) != 0) {
       ++g_spec_verify_differ;
@@ -15289,7 +15484,7 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
     // order than the draw before ran the draw before's specialised pipeline: SASRT's Ocean View octopus came apart under
     // a heavy GPU (more draws in a row without a lookup between them). Now the reuse needs them the same too (every
     // sasrt_words item goes through here). Console check: SASRT's run octo_fix38, the octopus right in all ten shots.
-    uint32_t sasrt_words[20] = {};
+    uint32_t sasrt_words[sizeof(PipelineKey::sasrt_words) / 4] = {};  // ssasr-nx (2026-11-30): 28 since list version 8
     uint32_t fetch_pad = 0, reserved = 0, point_sprite = 0;
   };
   static PipelineReuse preuse;

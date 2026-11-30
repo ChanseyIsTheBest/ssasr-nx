@@ -414,7 +414,9 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
 
   // banjo-nx (banjo_gpu_bool_spec): the key's bools as the shaders' specialization constants (banjo_bool_spec.h). One
   // list for every stage: a stage takes the ids it declares (vertex and pixel shader bools have distinct ones).
-  plume::RenderSpecConstant spec[340];  // 256 bools, 900-914, 920-930 and sasrt-nx's 932-945, 950-973
+  // 256 bools, 900-914, 920-930, sasrt-nx's 932-945, 950-973 and ssasr-nx's 1308-1347, 1350-1355, 1360-1378 and
+  // 1384-1395 (2026-11-30)
+  plume::RenderSpecConstant spec[400];
   uint32_t spec_count = 0;
   for (uint32_t w = 0; w < 8; ++w) {
     for (uint32_t m = key.bool_mask[w]; m; m &= m - 1) {
@@ -522,6 +524,46 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
         spec[spec_count++] = plume::RenderSpecConstant(958 + r, e3);
       if (ec & 0x80u)
         spec[spec_count++] = plume::RenderSpecConstant(966 + r, ec);
+    }
+    // ssasr-nx (2026-11-30, ssasr_gpu_fetch_conversion_hi): fetch constants 8-15 likewise, as 1300 + r (the conversion
+    // word), 1316 + r (the 3D exponent) and 1332 + r (the cube exponent): sasrt_words [20]-[27] (render/draw.cpp).
+    for (uint32_t r = 8; r < 16; ++r) {
+      const uint32_t k = r - 8;
+      const uint32_t field = (key.sasrt_words[20 + k / 2] >> (16 * (k & 1))) & 0xFFFFu;
+      if (field & 0x8000u)
+        spec[spec_count++] = plume::RenderSpecConstant(1300 + r, field);
+      const uint32_t e3 = (key.sasrt_words[24 + k / 4] >> (8 * (k & 3))) & 0xFFu;
+      const uint32_t ec = (key.sasrt_words[26 + k / 4] >> (8 * (k & 3))) & 0xFFu;
+      if (e3 & 0x80u)
+        spec[spec_count++] = plume::RenderSpecConstant(1316 + r, e3);
+      if (ec & 0x80u)
+        spec[spec_count++] = plume::RenderSpecConstant(1332 + r, ec);
+    }
+    // ssasr-nx (2026-11-30, ssasr_gpu_fetch_scale_spec): the scale codes, 4 bits a fetch constant, as 1350-1355
+    // (sasrt_words [28]-[33]: 2D 0-7, 2D 8-15, 3D 0-7, 3D 8-15, cube 0-7, cube 8-15).
+    for (uint32_t i = 0; i < 6; ++i) {
+      if (key.sasrt_words[28 + i])
+        spec[spec_count++] = plume::RenderSpecConstant(1350 + i, key.sasrt_words[28 + i]);
+    }
+    // ssasr-nx (2026-11-30): sasrt_words[34] bit 0 as 1360 (ssasr_gpu_size_roundtrip's off half: the size round trip
+    // kept) and bit 2 as 1378 (ssasr_gpu_pixel_origin_spec: the pixel origin is (0, 0))
+    if (key.sasrt_words[34] & 1u)
+      spec[spec_count++] = plume::RenderSpecConstant(1360, 1);
+    if (key.sasrt_words[34] & 4u)
+      spec[spec_count++] = plume::RenderSpecConstant(1378, 1);
+  }
+  // ssasr-nx (2026-11-30, the shader census; render/draw.cpp BoundSpecWords): the vertex shader's bound fetches' words
+  // (1361 + k) and the types of bound fetches 4-15 (1380 + k).
+  if (key.vertex_shader) {
+    if (key.sasrt_words[35])  // ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec): 1377
+      spec[spec_count++] = plume::RenderSpecConstant(1377, key.sasrt_words[35]);
+    for (uint32_t k = 0; k < 16; ++k) {
+      if (key.bound_fetch_words[k])
+        spec[spec_count++] = plume::RenderSpecConstant(1361 + k, key.bound_fetch_words[k]);
+    }
+    for (uint32_t k = 0; k < 12; ++k) {
+      if (key.fetch_types_hi[k])
+        spec[spec_count++] = plume::RenderSpecConstant(1384 + k, key.fetch_types_hi[k]);
     }
   }
   // banjo-nx (banjo_deko3d_early_hoist, 2026-10-18): the main body's first texture region ahead of the early alpha test
@@ -655,12 +697,17 @@ constexpr char kListMagic[4] = {'R', 'N', 'P', 'L'};
 // vivapinata-nx: 5, fetch_types and tess_kind (banjo_gpu_fetch_spec; a version 4 list is kept the same way).
 // sasrt-nx (2026-11-08): 6, sasrt_words (the third GPU round; a version 5 list is kept the same way).
 // sasrt-nx (2026-11-09): 7, sasrt_words[12]-[19] (the fifth round; a version 6 list is kept the same way).
-constexpr u32 kListVersion = 7;
+// ssasr-nx (2026-11-30): 8, sasrt_words[20]-[35] (ssasr_gpu_fetch_conversion_hi, ssasr_gpu_fetch_scale_spec,
+// ssasr_gpu_size_roundtrip), bound_fetch_words[16] and fetch_types_hi[12] (ssasr_gpu_vfetch_*; a version 7 list is kept
+// the same way: its keys draw with those words read at run time until the draws record them again).
+constexpr u32 kListVersion = 8;
 constexpr u32 kListV3KeySize = 184;  // the key up to output_trim
 constexpr u32 kListV4KeySize = 192;  // the key up to reserved
 constexpr u32 kListV5KeySize = 216;  // the key up to fetch_pad
 constexpr u32 kListV6KeySize = 264;  // twelve sasrt_words
-static_assert(sizeof(PipelineKey) == kListV5KeySize + 80, "the version 7 key: version 5's and twenty words");
+constexpr u32 kListV7KeySize = 296;  // twenty sasrt_words
+static_assert(sizeof(PipelineKey) == kListV5KeySize + 256, "the version 8 key: version 5's and sixty-four words");
+static_assert(sizeof(PipelineKey) == kListV7KeySize + 176, "version 8 adds forty-four words at the key's end");
 
 struct ListHeader {
   char magic[4];
@@ -756,6 +803,14 @@ bool FetchSpecialised(const PipelineKey &key) {
   if (key.tess_kind)
     return true;
   for (const uint32_t w : key.fetch_types) {
+    if (w)
+      return true;
+  }
+  for (const uint32_t w : key.fetch_types_hi) {  // ssasr-nx (2026-11-30)
+    if (w)
+      return true;
+  }
+  for (const uint32_t w : key.bound_fetch_words) {  // ssasr-nx (2026-11-30)
     if (w)
       return true;
   }
@@ -1036,8 +1091,9 @@ std::vector<std::unique_ptr<Job>> LoadList() {
                            : header.version == 4 && header.key_size == kListV4KeySize ? kListV4KeySize
                            : header.version == 5 && header.key_size == kListV5KeySize ? kListV5KeySize
                            : header.version == 6 && header.key_size == kListV6KeySize ? kListV6KeySize
+                           : header.version == 7 && header.key_size == kListV7KeySize ? kListV7KeySize
                                                                                      : 0;
-  const bool v3 = old_key_size != 0;  // an older list to convert (version 3, 4, 5 or 6)
+  const bool v3 = old_key_size != 0;  // an older list to convert (version 3, 4, 5, 6 or 7)
   if (!valid && !v3) {
     std::error_code ec;
     std::filesystem::remove(path, ec);
@@ -1308,6 +1364,14 @@ bool Specialised(const PipelineKey &key) {
     if (w)
       return true;
   }
+  for (const uint32_t w : key.bound_fetch_words) {  // ssasr-nx (2026-11-30)
+    if (w)
+      return true;
+  }
+  for (const uint32_t w : key.fetch_types_hi) {
+    if (w)
+      return true;
+  }
   for (const uint32_t w : key.bool_mask) {
     if (w)
       return true;
@@ -1548,6 +1612,8 @@ static plume::RenderPipeline *GetPipelineSlow(const PipelineKey &key, const Pipe
     generic.tess_kind = 0;
     generic.fetch_pad = 0;  // port 44 (sasrt_gpu_plain_fetches)
     std::memset(generic.sasrt_words, 0, sizeof(generic.sasrt_words));  // sasrt-nx (2026-11-08, the third round)
+    std::memset(generic.bound_fetch_words, 0, sizeof(generic.bound_fetch_words));  // ssasr-nx (2026-11-30)
+    std::memset(generic.fetch_types_hi, 0, sizeof(generic.fetch_types_hi));
     plume::RenderPipeline *pipeline = GetPipelineLocked(generic, inputs);
     if (state == SpecState::Pending) {
       SpecPending &p = g_spec_pending[hash];
