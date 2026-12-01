@@ -6,7 +6,8 @@ card). Outbound connections only; nothing on this PC listens. docs/porting-a-360
 the setup and the order of a console run.
 
 The rule: on the SD card only this port's own folder may be touched. Every ftp path is checked against it and refused
-otherwise, relative paths are taken from it, nothing on the card is ever deleted (there is no delete command), and raw
+otherwise, relative paths are taken from it, nothing on the card is deleted but by rm (one file of the port's folder,
+only at the size given: the owner's word for those files first; ssasr-nx, 2026-12-01), and raw
 takes only commands that cannot reach the card or write memory. The Album is read only; /atmosphere is not read. Every
 console run needs the console owner's word first.
 
@@ -25,6 +26,8 @@ console run needs the console owner's word first.
   put LOCAL REMOTE           ftp upload (overwrites a file of that name in the folder)
   append LOCAL REMOTE        ftp append (APPE): LOCAL's bytes added at the end of REMOTE in the folder
   mv REMOTE NEW              ftp rename inside the port's folder; refused when NEW exists (it would be replaced)
+  rm REMOTE SIZE             ftp delete of one file of the port's folder, only when the card's file is exactly SIZE
+                             bytes (a folder, another size or a missing file is refused); the owner's word first
   raw "CMD ..."              a sys-botbase command as it is, the reply printed
   album-ls [PATH]            the Album, read only: /Nintendo/Album... or /emuMMC/<folder>/Nintendo/Album...
   album-get REMOTE [LOCAL]   one Album file downloaded (read only; nothing in the Album is written or deleted)
@@ -411,6 +414,23 @@ def main():
         remote = sd_path('logs/rex/stall_dump')
         ftp_retry(host, lambda f: f.storbinary('STOR ' + remote, io.BytesIO(b'')))
         print('requested a stall dump:', remote, time.strftime('%H:%M:%S'))
+    elif cmd == 'rm':
+        # ssasr-nx (2026-12-01; the user, for the files named to them: "Yes, after the races"): one file of the port's
+        # folder deleted, only when its size on the card is the size given (a typo'd path, a folder or a file that
+        # changed since it was looked at is refused, and nothing is deleted).
+        if len(rest) != 2 or not rest[1].isdigit():
+            sys.exit('usage: rm REMOTE SIZE')
+        remote, want = sd_path(rest[0]), int(rest[1])
+        if remote == SD_ROOT:
+            sys.exit('refused: the port folder itself')
+        parent, name = posixpath.split(remote)
+        sizes = ftp_sizes(host, parent)  # files only: a folder of that name is not listed
+        if name not in sizes:
+            sys.exit('refused: %s is not a file in %s' % (name, parent))
+        if sizes[name] != want:
+            sys.exit('refused: %s is %d bytes, not %d' % (remote, sizes[name], want))
+        ftp_retry(host, lambda f: f.delete(remote), tries=1)
+        print('deleted', remote, want, 'bytes')
     elif cmd in ('ls', 'get', 'put', 'mv', 'append'):
         # Refused before any connection is made: the card path is rest[1] for put and append, rest[0] for the others (both
         # for mv).
@@ -466,7 +486,7 @@ def main():
         elif cmd == 'mv':
             # blur-nx (2026-11-18): a rename inside the port's folder (both paths checked), in place of a delete: an A/B of
             # packed and raw game files sets the raw ones aside and puts them back. Here it also refuses a destination
-            # that exists: a rename over it would replace it, and this tool deletes nothing on the card.
+            # that exists: a rename over it would replace it (only rm deletes, a file at a given size).
             src, dst = sd_path(rest[0]), sd_path(rest[1])
             parent, name = posixpath.split(dst)
             listed = []
@@ -476,7 +496,7 @@ def main():
             ftp_retry(host, lambda f: f.rename(src, dst))
             print('renamed', src, '->', dst)
     else:
-        sys.exit('unknown command %s (no delete command: nothing on the card is deleted)' % cmd)
+        sys.exit('unknown command %s' % cmd)
 
 
 if __name__ == '__main__':

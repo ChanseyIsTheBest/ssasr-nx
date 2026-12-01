@@ -3,7 +3,7 @@
 <h1 align=center>ssasr-nx</h1>
 
 <p align=center>Sonic & SEGA All-Stars Racing (Xbox 360) on the Nintendo Switch, as homebrew.<br>
-Version 1.0.0 by ChanseyIsTheBest.</p>
+Version 1.0.1 by ChanseyIsTheBest.</p>
 
 ## Install
 
