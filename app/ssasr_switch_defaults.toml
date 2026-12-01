@@ -35,6 +35,9 @@ banjo_renut_smaa_after_ps = "2B45758E20AE9E6D"
 # shader with other constants). Listed apart (banjo_renut_smaa_also_after_ps): SMAA alone follows it, the menus keep the
 # display's resolution (the list above also marks the gameplay frames for the internal resolution).
 banjo_renut_smaa_also_after_ps = "D6F2FBF7B8B8BD8C"
+# The shadow cascades into the array's layers (A/B 304) off: on the console it left races without their 3D (the user's
+# video, 2026-12-01 evening; docs/ssasr-notes.md). The code's default is off too.
+ssasr_cascade_layers = false
 # The four keys decided from this port's own log in gameplay windows (the base's render-thread-turn-offs.md, port 177;
 # docs/ssasr-notes.md, "The gameplay census and the log-decided keys"): sasrt_gpu_skip_inert_draws stays true (inert
 # draws skipped in most test-drive windows); banjo_renut_stream_redeem waits for a full race. The game records no

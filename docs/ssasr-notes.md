@@ -2351,3 +2351,12 @@ could only be tried here with the ramp forced off; left for a port whose ramp is
   out/console_runs/flip101_c3, 2,910 pipelines at code 6 after the switch; every one with a handheld twin (1,297) was
   predicted (100 %). The other 1,613 had no twin in any handheld run: the race's AI opponents (other characters'
   shaders) and their draw states, the list's coverage of racers other than Sonic, not the mode's.
+
+### The cascades in layers broke the races' picture: off (2026-12-01 evening; the user: "visuals are very broken", a video in the Album)
+
+Every race since the first build with ssasr_cascade_layers (07:00, b5_304) drew no 3D: the HUD over the last intro card,
+its texts smeared ("LET'S RACE!", "2ND LAP"), the item icons repeated: the composite never reached the UI target. The
+overnight builds before it (b1-b4, Ocean Ruin) drew whole races; the same course with b6 (prof_c19) did not. With the
+switch off on b11 (out/console_runs/nocasc_c3) Sunshine Tour is whole again. So the cascades' A/B (-0.36 ms) measured a
+broken frame, and so did the day's Sunshine Tour checks and A/Bs (their black scenes were taken for shader compiles).
+ssasr_cascade_layers is off in the code and in the built-in settings; why it breaks the frame is not looked into yet.

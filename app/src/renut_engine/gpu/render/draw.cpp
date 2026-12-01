@@ -19042,9 +19042,14 @@ constexpr uint32_t kDepthWordsProbe = 300;
 // exact where the never-written slice holds what a depth target cannot (a float outside 0..1; the user's call, 2026-12-01).
 // Anything else (another source, a slice out of turn, words wanted, the A/B's off half) ends it: the layers the texture
 // takes from the array are drawn into its own image (the float resolve from each layer), and the slices are learnt again.
-REXCVAR_DEFINE_BOOL(ssasr_cascade_layers, true, "SSASR/GPU",
+// OFF (2026-12-01 evening; the user: "visuals are very broken", a video of it): with it on, no race draws its 3D on the
+// console (the HUD over the last intro card, its texts smeared: the composite never reaches the UI target), every
+// build from its first (07:00, b5_304) on and on every course; with it off (out/console_runs/nocasc_c3) the race is
+// whole again. Its A/B (-0.36 ms) measured the broken frame. Not looked into yet: off until it is.
+REXCVAR_DEFINE_BOOL(ssasr_cascade_layers, false, "SSASR/GPU",
                     "deko3d renderer: the shadow cascades drawn straight into the layers of an array the scene samples, "
-                    "their resolves not drawn (A/B 304). false: each cascade resolved into its slice")
+                    "their resolves not drawn (A/B 304). OFF: it breaks the race's picture on the console (no 3D); "
+                    "false: each cascade resolved into its slice")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 bool SsasrCascadeLayersOn() {
   static const bool on = REXCVAR_GET(ssasr_cascade_layers) && IsDeko3D();
