@@ -2360,3 +2360,21 @@ overnight builds before it (b1-b4, Ocean Ruin) drew whole races; the same course
 switch off on b11 (out/console_runs/nocasc_c3) Sunshine Tour is whole again. So the cascades' A/B (-0.36 ms) measured a
 broken frame, and so did the day's Sunshine Tour checks and A/Bs (their black scenes were taken for shader compiles).
 ssasr_cascade_layers is off in the code and in the built-in settings; why it breaks the frame is not looked into yet.
+
+## Release 1.0.1 (2026-12-01; the user: "delete the old console shader cache and race on each track once to regenerate it + train new PGO+LTO then we can bump up version by 0.0.1 and release new version publically")
+
+- Version 1.0.1 (NACP, README). In it since 1.0.0: shader-cost batches 1 and 2 (A/B 306-319), the Sunshine Tour shader
+  items (330-334, 336; the console's bitwise GPU check passed on Sunshine Tour, out/console_runs/chk2_c3), the
+  swapchain without hardware compression, SMAA in the menus (banjo_renut_smaa_also_after_ps = D6F2FBF7B8B8BD8C), the
+  installer's docked variants (--code-copy 4:6). Off: the cascades into the array's layers (they broke the picture),
+  the compute scan-out (slower).
+- PGO: the instrumented NRO (app/out/switch-pgo-gen, the 87 options of app/out/switch) trained on five races of 180 s,
+  five racers on five courses (Whale Lagoon, Icicle Valley, Roulette Road, Sunshine Tour, Outer Forest; the player's
+  ssasr.toml with ssasr_cascade_layers = false, the instrumented build being older than that default), each closed
+  from HOME: five streams merged (tools/pgo_merge.py --all --gen-build) into pgo-inplace/ (504 .gcda; 1.0.0's moved to
+  out/pgo-inplace_100). The use folder built clean: no coverage-mismatch or missing-profile line. NRO 55,780,933 bytes,
+  md5 35f1ba7a81bf887612de2284de250246.
+- Console, Sunshine Tour, the final NRO with the player's settings (log on): the picture whole, 42-55 fps (mostly ~52)
+  over six 10 s windows, against ~36 for the A/B build without PGO/LTO in the same race.
+- The pipeline list for the installer: out/console_1.0.1/pipeline_list_release.bin (the 25 courses' rebuild races and
+  the five training races): 56,911 pipelines, 50,263 variants; with --code-copy 4:6, 70,007 in variants.txt.
