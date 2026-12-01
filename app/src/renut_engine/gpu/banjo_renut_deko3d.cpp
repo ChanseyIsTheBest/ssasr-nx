@@ -24,6 +24,31 @@
 #include "renut_engine/gpu/guest/command_buffers.h"  // banjo-nx (2026-10-28): ReleaseSpareBuffersNow
 #include "renut_engine/gpu/shaders/shader_cache.h"  // banjo-nx (2026-10-22): the installed package's shader table
 
+// ssasr-nx (2026-12-01, the present work): the swapchain's images without hardware compression (plume::Deko3DOptions::
+// swapchainCompression): no decompression at each present; the same pixels.
+REXCVAR_DEFINE_BOOL(ssasr_present_uncompressed, true, "SSASR/GPU",
+                    "deko3d renderer: the swapchain's images made without hardware compression, so the present needs no "
+                    "decompression pass (same pixels). false: compressed, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool SsasrPresentUncompressedOn() { return REXCVAR_GET(ssasr_present_uncompressed); }
+// ssasr-nx (2026-12-01, the present work; the user: "Both"): the scan-out through the game's gamma table by the compute
+// engine (backend/present.cpp, present_lut_cs.hlsl: the table in shared memory, one texture fetch a pixel instead of
+// three; A/B 337), into swapchain images made for it (RGBA8, load / store). Same pixels. ssasr_present_compute_check
+// (off): every 10 s the frame drawn both ways and compared byte for byte (a [ssasr] line).
+// Off by default (2026-12-01, the console): the same bytes in every check (out/console_runs/b10_check, 14 of 14), but
+// slower: A/B 337 on Shibuya (b10_337) put the scan-out at 0.558 ms on against 0.513 off. Both are near the memory's
+// bandwidth for a 1280x720 read and write; the table's fetches were not what the pixel shader waited for.
+REXCVAR_DEFINE_BOOL(ssasr_present_compute, false, "SSASR/GPU",
+                    "deko3d renderer: the scan-out through the game's gamma table by the compute engine, the table in "
+                    "shared memory (same pixels, A/B 337; measured 0.045 ms slower on the console, so off). false: the "
+                    "pixel shader's fetches, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_present_compute_check, false, "SSASR/GPU",
+                    "Diagnostic: every 10 s the compute scan-out compared with the pixel shader's, byte for byte")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool SsasrPresentComputeOn() { return REXCVAR_GET(ssasr_present_compute); }
+bool SsasrPresentComputeCheckOn() { return REXCVAR_GET(ssasr_present_compute_check); }
+
 // sasrt-nx (2026-11-08, the GPU round after the move to the ultimate base): defined on every platform so the tomls read
 // the same; only the deko3d back end counts.
 // Port 165 (from fnxf_xiii, its notes of 2026-10-25 and 10-29): plume_deko3d.h Deko3DOptions::swapInterval.
@@ -752,6 +777,8 @@ void InstallShaderCache() {
   });
   // banjo-nx (2026-10-18, GPU bandwidth): depth compression and Zcull, which the device and its textures take.
   plume::Deko3DOptions options;
+  options.swapchainCompression = !SsasrPresentUncompressedOn();  // ssasr-nx (2026-12-01)
+  options.swapchainLoadStore = SsasrPresentComputeOn();           // ssasr-nx (2026-12-01): present_lut_cs's target
   options.depthCompression = Deko3DDepthCompressionOn();
   options.zcull = Deko3DZcullOn();
   options.msaaPositions = Deko3DMsaaPositionsOn();  // 2026-10-30, from sasrt-nx

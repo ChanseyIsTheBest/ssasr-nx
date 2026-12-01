@@ -2200,3 +2200,130 @@ clear of the target, the target takes (SwapDepthImageLocked) the 2D alias of the
 slices come in turn); the resolve is then not drawn, the texture sampled through a depth view of the array. Saves the
 three resolve draws (0.80 ms a frame) and, with the decompressions moved to the first sample, most of their barriers
 (0.41 ms). Not started here: a session of its own.
+
+### The shadow cascades into an array's layers, built (A/B 304, ssasr_cascade_layers, on; 2026-12-01, the user: "you can do the shadow cascade stuff it's ok if it isn't guranteed bit identicaal")
+
+render/draw.cpp (CascadeLayers: CascadeBeforeClearLocked, CascadeResolveLocked, CascadeLayersSlotLocked and their
+fall-backs), plume::Deko3DLayerAlias, render/ui_scale.cpp UiDepthCopyLocked. The stacked destination (the shadow
+texture, R32F, 4 slices) gets a D32F_S8 array of its slices with a 2D alias per layer; the shadow target takes the alias
+of the next slice at its whole depth clear (SwapDepthImageLocked), its resolve into the slice is not drawn, and the
+scene samples the array through a depth view. Layer 3 (never resolved: the scene reads it at z 0.875) is copied once
+from the texture's own slice (UiDepthCopyLocked); the rounds are learned (slices in turn, two rounds alike) and anything
+else (another resolve into the texture, words wanted, the target used another way, either remade) ends it, the layers
+drawn back with ResolveDepth from their aliases. Not bit for bit by construction (the user's go-ahead): the slice holds
+the target's depth as drawn, not as resolved through R32F. At 870x870 (another quality setting) deko3d pads each layer
+(the array is not 4 x the 2D size): the alias then takes the array's own layer stride, arraySize / layers, when that is
+aligned and at least the 2D image's size (the first build said "no alias of layer 0" and relearned for ever there; a
+key that failed once is not tried again).
+
+## The Sunshine Tour shader work (2026-12-01; the user: "could we try to improve shader performance in the track sunshine tour please?", "do 1 and 4 pleasae also come up with 3 other exact ones to do with translator overhead and implement them please indepdently")
+
+Sunshine Tour's pixel shaders (the race's console run out/console_runs/sunshine_1, its pipeline list; uam's IR of the
+live variants, out/sun): the lighting family (03E35E0C212A212E, 042D7B0D721E758C, 0A1E6E1861869D40, 0D33F00C27F661B6,
+3778738DFEC1136B, B4A8DCF5FA1D7A01, BD2C97CA0E053102, FCFB0FBB296964E7: 218-552 instructions, 35-80 GPRs, eight point
+lights, a 12-tap shadow through the stacked texture, fog) and the post passes (C9626FD645748341 2.4 ms a frame,
+2B45758E20AE9E6D, 106A6E087375931D). What is Renut's translator's and not the game's in their live variants: the
+stacked texture's layer arithmetic from its size query, the Xenos clamps' -FLT_MAX made in the shader, the texel steps'
+size round trip at a scaled texture's size (12 instructions a fetch constant, a third of them quarter rate: I2F, F2I,
+MUFU), the texel step's division (MUFU.RCP), and the game's own uniform-only arithmetic left to every pixel. The rest
+(two thirds and more) is the game's lighting; the clamps' two FMNMX at each rcp / rsq are the Xenos' (NaN to -FLT_MAX:
+not a no-op for every input).
+
+Five items, each exact, each its own switch, constant and A/B (tools/deko3d_glsl_opt.py, render/draw.cpp
+SasrtSpecWordsOf; sasrt_words [34] bits 8-31, [35] bits 1-5 and 16-31, [7] bits 11-26, no change of the list's key):
+
+| A/B | switch | constant | pass | what |
+|---|---|---|---|---|
+| 330 | ssasr_gpu_stack_layers_spec | 1400 | layers | a stacked texture's layer count (a power of two up to 64, Video::TextureSlotDimsLocked of its slot) as a constant: the layer arithmetic folds (every product and quotient of a power of two exact) |
+| 331 | ssasr_gpu_flt_max_neg | 1403 | fltneg | -FLT_MAX read from the shared block (pad_1512[1], every draw), not negated in the shader: a register held across the shader and an instruction |
+| 332 | ssasr_gpu_texel_step_size | 1401, 1402, 1404 | scaledsize | a fetch's texel step size at a scaled texture's size made on the CPU (plume::Deko3DTexelStepSize: known only where every reciprocal within 8 ulps of the correctly rounded one gives the same integers) and pushed into the texture size buffer's entry 64 + k |
+| 333 | ssasr_gpu_texel_step_rcp | 1401, 1402, 1405 | rcptab | the texel step K / size as K times the GPU's own reciprocal of the size: a table of MUFU.RCP of 1-16384 the console makes at start (rcp_table_cs, backend/video.cpp), pushed into entry 64 + k |
+| 334 | ssasr_gpu_preshader | 1406 | preshader | the pixel shader's uniform-only arithmetic that a CPU makes bit for bit (sums, compares, selects, conversions, floors, integer operations; a product only where nothing adds to it; no division, min, max or function) made once a draw (PushPreshaderLocked: the program on the banjo-dk line's pre=, each float operation flushing denormals and giving NaN as 0x7FFFFFFF) into the pixel constant buffer's registers 257-264 |
+
+335: all five at once. ssasr_gpu_sun_verify (off, constant 1407): where an item is on, both its value and the shader's
+own are made and the pixel painted magenta if any bit differs: the check on the console.
+
+PC (uam, the live variants with the constants as the host sets them): the lighting family's 1x variants 15-17
+instructions fewer (3-5 %), 1-8 GPRs fewer; their scaled variants 48-50 fewer (10-13 %); C9626FD645748341 330 -> 306
+(its scaled variant 370 -> 306), 2B45758E20AE9E6D 166 -> 76, 106A6E087375931D 69 -> 37. Each alone on the scaled
+lighting variants: layers -7, fltneg -1 (and a GPR), scaledsize -32, rcptab -36 (-3 to -4 GPRs), preshader -4 to -6.
+
+Looked at and not taken: the texture sizes as floats from the size buffer (an I2F becomes a MOV, the same count);
+level-zero fetches for single-level textures (no change in the code; exact only without anisotropy); the clamps'
+lower half where the operand is never negative (not exact for a NaN operand).
+
+### Measured on the console (2026-12-01)
+
+- A/B 304 (the cascades into the array's layers), Sunshine Tour, one race of 240 s with 2 s halves (out/console_runs/
+  b6_304, the A/B NRO with the stride fix): GPU 20.50 ms a frame on, 20.86 off (-0.36 ms): the cascades' resolve draws
+  0.72 -> 0.50 ms and their barriers 0.46 -> 0.38 in the halves' profile (each switch of the A/B ends the rounds and
+  draws the layers back: 19 times here, so the on half still resolves after each). 1,982 rounds drawn into the array.
+  At 870x870 (late in the run) still "no alias of layer 0": the resolves as before there (the same pixels).
+- The GPU's reciprocal table (backend/video.cpp, at start): of 1/n for n = 1-16384, 14,233 correctly rounded, the rest
+  one ulp away (powers of two all exact): a reciprocal the CPU makes is not the GPU's for 13 % of the sizes, which is why
+  pass rcptab takes the GPU's own and pass scaledsize proves its sizes against reciprocals an ulp or more either way.
+
+## The present and the menus' SMAA (2026-12-01; the user: "how much do these two cost UI depth upscale and present cost", "please do this Present", then "Both"; and for 1.0.1: "make SMAA apply to 3d menu elements which it currently doesn")
+
+### What the present costs, and why it cannot be skipped here
+
+The frame reaches the screen as: the UI target A3000270 (1280x736) is resolved into the front buffer (BACF0084 /
+BACF00C4 in turn, 1280x720), and the present draws the front buffer into the swapchain image through the game's gamma
+ramp (vivapinata_present_lut: present_lut_ps, one fetch of the frame and two of a 256 x 256 table a pixel), then the
+overlays. The race's profile (out/console_runs/b7_present, Shibuya): 0.50 ms for that scan-out (0.54 before the
+uncompressed swapchain), the overlays and the rest too small to list. The game's ramp is not the identity (entry 64 is
+193, entry 128 is 462 of 1023), so the scan-out cannot be dropped by drawing the UI into the display image; the user
+chose both: a cheaper exact scan-out for this game, and the direct path for games whose ramp is the identity.
+
+### The swapchain without hardware compression (ssasr_present_uncompressed, on)
+
+plume::Deko3DOptions::swapchainCompression: the swapchain's images made without DkImageFlags_HwCompression. The display
+engine reads them plain, so a compressed image is decompressed at every present; the scan-out writes every pixel of a
+game frame, which compresses no better. Same pixels; the scan-out 0.54 -> 0.50 ms on the console.
+
+### The scan-out by the compute engine (ssasr_present_compute, off: exact but slower; A/B 337)
+
+backend/present.cpp ComputeScanOutLocked and shaders/host/present_lut_cs.hlsl: where RecordScanOut would draw the frame
+through the gamma table (the same plan: PlanScanOut, a frame loaded at one to one filling the output), a compute pass
+writes the swapchain image instead: the table's 256 words (red | green << 8 | blue << 16, made with the table texture in
+UploadGammaLutLocked) loaded once a group into shared memory, each thread 16 pixels of a 64 x 64 block, one texture
+fetch a pixel. The same bytes: the table's 8-bit values stored as k / 255 into the 8-bit image give k back.
+
+- The swapchain images are RGBA8 with DkImageFlags_UsageLoadStore (Deko3DOptions::swapchainLoadStore); deko3d takes a
+  render target's format from its image, so the present and overlay pipelines are unchanged.
+- Storage images in plume's deko3d back end: Deko3DSetStorageImage writes a load / store descriptor of the image at a
+  slot of the bindless table (one slot a swapchain image, written again after each swapchain build) and
+  Deko3DBindComputeImage binds that slot as the shader's image binding; tools/deko3d_glsl.py gives storage images image
+  bindings 0, 1, ... in (set, binding) order. On the command stage's proxy the bind is a recorded op
+  (record::BindComputeImage, kD3BindComputeImage): the first two console runs cast the proxy to plume's list and the
+  bind wrote into the recorder (a guest out-of-memory crash, then a command buffer crash, both at the first scan-out).
+- Barriers: the frame read after a primitives barrier (deko3d's fragment barrier does not order compute jobs), the
+  overlays after another (deko3d's primitives barrier completes compute jobs).
+- ssasr_present_compute_check (off): every 10 s the swapchain image read back, the pixel shader's scan-out of the same
+  plan drawn into a target of its own and read back, the two compared byte for byte when the slot's frame has run (a
+  "[ssasr] compute scan-out check" line).
+- On the console (2026-12-01, Shibuya): the check found the same bytes every time (out/console_runs/b10_check, 14 of 14
+  checks), but A/B 337 (b10_337, 2 s halves, 767 / 759 frames) put the scan-out's own profile line at 0.558 ms on
+  against 0.513 off: 0.045 ms slower. A 1280x720 read and write is near the memory's bandwidth either way (7.4 MB in
+  0.5 ms); the table's fetches hit the texture cache and were never what the pixel shader waited for, and the storage
+  stores cost more than the raster's. Off by default; the code stays (correct, and plume's storage images are new).
+
+### SMAA in the menus (banjo_renut_smaa_also_after_ps, for 1.0.1)
+
+SMAA runs right after the frame's final composite (banjo_renut_smaa_after_ps = 2B45758E20AE9E6D, the race's), before the
+HUD. The menus composite their 3D scene (the racer select's car, the menu backgrounds) with D6F2FBF7B8B8BD8C, the same
+shader with other constants (the only other variant of it in the 6,748: a diff of the corpus), so no menu frame had
+SMAA ("SMAA ... 0 frames" through the menus of every log). The composite list also decides which frames are gameplay
+(render/surfaces.cpp: the internal resolution and the HUD's upscale follow it), so the menu shader is listed apart:
+banjo_renut_smaa_also_after_ps (SmaaOnlyCompositePs), whose draws SMAA alone follows (once a frame, before the menu's 2D
+art and text, which stay sharp). SSASR sets it in the built-in defaults and every shipped toml.
+On the console (out/console_runs/b10_check): "SMAA ... 574 frames" in the first menu window (0 in every earlier log),
+the racer select's car visibly smoothed (smaa_menu_car.png there: before above, after below), the menu's text as sharp
+as before. In a race nothing changes (the race's composite as before).
+
+### The direct path for identity ramps (not done here)
+
+For a game whose ramp is the identity, the copy could go: the front buffer's resolve written into the acquired
+swapchain image (the texture taking that image, as the hand-overs take a target's), the present then only the overlays
+(deko3d's dkSwapchainSetCrop would let a 1280x736 swapchain show 720 lines). SSASR's ramp is not the identity, so it
+could only be tried here with the ramp forced off; left for a port whose ramp is the identity, or the base.

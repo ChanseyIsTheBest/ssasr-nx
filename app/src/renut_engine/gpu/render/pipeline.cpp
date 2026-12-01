@@ -551,12 +551,29 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
       spec[spec_count++] = plume::RenderSpecConstant(1360, 1);
     if (key.sasrt_words[34] & 4u)
       spec[spec_count++] = plume::RenderSpecConstant(1378, 1);
+    // ssasr-nx (2026-12-01, the Sunshine Tour shader work; render/draw.cpp SasrtSpecWordsOf): the stacked layer counts
+    // (1400: [34] bits 8-31), the texel steps' certain sizes (1401: [35] bits 16-31, 2D words; 1402: [7] bits 11-26, 3D
+    // words) and the switches of the size (1404), the GPU's reciprocal (1405) and the preshader (1406): [35] bits 2-4.
+    if (key.sasrt_words[34] >> 8)
+      spec[spec_count++] = plume::RenderSpecConstant(1400, key.sasrt_words[34] >> 8);
+    if (key.sasrt_words[35] >> 16)
+      spec[spec_count++] = plume::RenderSpecConstant(1401, key.sasrt_words[35] >> 16);
+    if ((key.sasrt_words[7] >> 11) & 0xFFFFu)
+      spec[spec_count++] = plume::RenderSpecConstant(1402, (key.sasrt_words[7] >> 11) & 0xFFFFu);
+    for (uint32_t b = 0; b < 6; ++b) {  // 1404-1406, 1407 (ssasr_gpu_sun_verify), 1408 (the preshader's second set),
+                                         // 1409 (ssasr_diag_clamp_census)
+      if (key.sasrt_words[35] & (4u << b))
+        spec[spec_count++] = plume::RenderSpecConstant(1404 + b, 1);
+    }
   }
+  // ssasr-nx (2026-12-01, ssasr_gpu_flt_max_neg): [35] bit 1 as 1403, for both stages (pass fltneg)
+  if (key.sasrt_words[35] & 2u)
+    spec[spec_count++] = plume::RenderSpecConstant(1403, 1);
   // ssasr-nx (2026-11-30, the shader census; render/draw.cpp BoundSpecWords): the vertex shader's bound fetches' words
   // (1361 + k) and the types of bound fetches 4-15 (1380 + k).
   if (key.vertex_shader) {
-    if (key.sasrt_words[35])  // ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec): 1377
-      spec[spec_count++] = plume::RenderSpecConstant(1377, key.sasrt_words[35]);
+    if (key.sasrt_words[35] & 1u)  // ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec): 1377 (bit 0)
+      spec[spec_count++] = plume::RenderSpecConstant(1377, 1);
     for (uint32_t k = 0; k < 16; ++k) {
       if (key.bound_fetch_words[k])
         spec[spec_count++] = plume::RenderSpecConstant(1361 + k, key.bound_fetch_words[k]);

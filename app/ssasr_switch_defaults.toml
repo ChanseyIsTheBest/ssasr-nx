@@ -31,6 +31,10 @@ banjo_forwarder_program_id = ""
 # game's final composite, found in the test drive's draw log (hang4 / fuzzy1): ps 2B45758E20AE9E6D (three bloom levels,
 # saturation, contrast, brightness, the tone map scale; the last full-screen draw before the HUD's two copies).
 banjo_renut_smaa_after_ps = "2B45758E20AE9E6D"
+# SMAA in the menus too (2026-12-01, for 1.0.1, the user's request): the menus' composite D6F2FBF7B8B8BD8C (the race's
+# shader with other constants). Listed apart (banjo_renut_smaa_also_after_ps): SMAA alone follows it, the menus keep the
+# display's resolution (the list above also marks the gameplay frames for the internal resolution).
+banjo_renut_smaa_also_after_ps = "D6F2FBF7B8B8BD8C"
 # The four keys decided from this port's own log in gameplay windows (the base's render-thread-turn-offs.md, port 177;
 # docs/ssasr-notes.md, "The gameplay census and the log-decided keys"): sasrt_gpu_skip_inert_draws stays true (inert
 # draws skipped in most test-drive windows); banjo_renut_stream_redeem waits for a full race. The game records no

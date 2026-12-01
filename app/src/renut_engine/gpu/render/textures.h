@@ -288,6 +288,10 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
 // (its own texture); and a destination that goes stops holding anything.
 uint32_t DepthHandOverSlotLocked(HostTexture &dest, const plume::RenderComponentMapping &mapping, BindEffects *fx);
 void DepthHandOverForgetLocked(HostTexture &dest);
+// ssasr-nx (2026-12-01, ssasr_cascade_layers; render/draw.cpp): the slot a bind of 'dest' samples when its slices are
+// in the cascades' array (else UINT32_MAX), and a texture or target going.
+uint32_t CascadeLayersSlotLocked(HostTexture &dest, const plume::RenderComponentMapping &mapping, BindEffects *fx);
+void CascadeLayersForgetTextureLocked(const HostTexture &dest);
 
 // The guest memory a texture's data spans: pages[0]/sizes[0] its base level,
 // pages[1]/sizes[1] its mip chain (a page is 4 KiB of physical memory; a zero

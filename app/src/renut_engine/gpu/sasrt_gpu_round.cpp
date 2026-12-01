@@ -783,6 +783,16 @@ const char *AbName(int target) {
   case 317: return "colour resolves copy only what the target's draws changed (ssasr_resolve_dirty_rect)";
   case 318: return "the frame's last resolve scanned out from the target's first rows (ssasr_scanout_rows_handover)";
   case 319: return "the UI depth target filled only where draws use it (ssasr_ui_depth_partial)";
+  case 304: return "the shadow cascades drawn straight into the array's layers (ssasr_cascade_layers)";
+  // ssasr-nx (2026-12-01, the Sunshine Tour shader work; render/draw.cpp, tools/deko3d_glsl_opt.py)
+  case 330: return "a stacked texture's layer count as a constant (ssasr_gpu_stack_layers_spec)";
+  case 331: return "the clamps' -FLT_MAX read, not negated (ssasr_gpu_flt_max_neg)";
+  case 332: return "a scaled texture's texel step size made on the CPU (ssasr_gpu_texel_step_size)";
+  case 333: return "the texel step's reciprocal from the GPU's table (ssasr_gpu_texel_step_rcp)";
+  case 334: return "the pixel shaders' exact uniform arithmetic once a draw (ssasr_gpu_preshader)";
+  case 335: return "the Sunshine Tour shader items (330-334) all at once";
+  case 336: return "the preshader's reciprocals by the GPU's model (ssasr_gpu_preshader_rcp)";
+  case 337: return "the scan-out through the gamma table by the compute engine (ssasr_present_compute)";
   case 327: return "the shader-cost batch 2 (317-326) all at once";
   default: return nullptr;
   }

@@ -3499,6 +3499,880 @@ def pass_twinsel(text, name=None):
     return text.replace(line, new_line, 1)
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# ssasr-nx (2026-12-01, the Sunshine Tour shader work; the user: "do 1 and 4 ... also come up with 3 other exact ones to do
+# with translator overhead"): passes layers (A/B 330), fltneg (331), scaledsize (332) and rcptab (333). Each reads a
+# constant render/draw.cpp SasrtSpecWordsOf sets only where it is exact; 0 (the default) keeps the shader as it was.
+
+def _texb_words(text):
+    """The banjo-dk line's texb=: binding -> the byte offset of its texture word in the shared constants."""
+    m = re.search(r'^// banjo-dk [^\n]*\btexb=(\S+)', text, re.M)
+    out = {}
+    if m:
+        for item in m.group(1).split(','):
+            parts = item.split(':')
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                out[int(parts[0])] = int(parts[1])
+    return out
+
+
+def _header_add(text, field):
+    return re.sub(r'^// banjo-dk [^\n]*', lambda m: m.group(0) + ' ' + field, text, count=1, flags=re.M)
+
+
+# The five passes' check on the console (constant 1407, render/draw.cpp ssasr_gpu_sun_verify, off): where an item is on,
+# both its value and the shader's own are made, the shader's used, and the pixel painted magenta when any bit of the two
+# differs (as pass txq's verify does for the texture sizes). Pixel shaders only.
+SUNV_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1407\n#define SPIRV_CROSS_CONSTANT_ID_1407 0u\n#endif\n'
+             'const bool g_ssasrSunVerify = SPIRV_CROSS_CONSTANT_ID_1407 != 0u;\n')
+SUNV_FUNCS = ('bool g_dkSunBad = false;\n'
+              'float dk_sun_check(float n, float o) { g_dkSunBad = g_dkSunBad || floatBitsToUint(n) != floatBitsToUint(o); return o; }\n'
+              'vec2 dk_sun_check(vec2 n, vec2 o) { g_dkSunBad = g_dkSunBad || any(notEqual(floatBitsToUint(n), floatBitsToUint(o))); return o; }\n'
+              'vec3 dk_sun_check(vec3 n, vec3 o) { g_dkSunBad = g_dkSunBad || any(notEqual(floatBitsToUint(n), floatBitsToUint(o))); return o; }\n'
+              'uint dk_sun_check(uint n, uint o) { g_dkSunBad = g_dkSunBad || n != o; return o; }\n'
+              'int dk_sun_check(int n, int o) { g_dkSunBad = g_dkSunBad || n != o; return o; }\n'
+              'bool dk_sun_check(bool n, bool o) { g_dkSunBad = g_dkSunBad || n != o; return o; }\n')
+
+
+def _sun_sel(cond, new, old, verify=True):
+    """`cond ? new : old`, with the check (constant 1407) where verify."""
+    if not verify:
+        return f'(({cond}) ? ({new}) : ({old}))'
+    return f'(({cond}) ? (g_ssasrSunVerify ? dk_sun_check({new}, {old}) : ({new})) : ({old}))'
+
+
+def _sun_verify_finish(text):
+    """The check's constant, functions and paint (once)."""
+    if 'g_dkSunBad' in text or 'g_ssasrSunVerify' not in text or 'out_var_SV_Target0' not in text:
+        return text
+    span = main_span(text)
+    if not span:
+        return text
+    a, b = span
+    body = text[a:b].rstrip() + ('\n    if (g_ssasrSunVerify && g_dkSunBad)\n    {\n'
+                                 '        out_var_SV_Target0 = vec4(1.0, 0.0, 1.0, 1.0);\n    }\n')
+    text = text[:a] + body + text[b:]
+    text = insert_before_main(text, SUNV_FUNCS)
+    return insert_globals(text, SUNV_DECL)
+
+
+LAYERS_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1400\n#define SPIRV_CROSS_CONSTANT_ID_1400 0u\n#endif\n'
+               'const uint g_ssasrLayers = SPIRV_CROSS_CONSTANT_ID_1400;\n')
+_LAYERS_SIZE = re.compile(r'\buvec3 (_\d+) = uvec3\(\(\(g_banjoTxq == 1u\) \? ivec3\(g_UboTexSize\.v\[(\d+)u\]\.xyz\)')
+
+
+def pass_layers(text):
+    """A stacked texture's layer count (the 2D array's layers: its size query's z, pass txq's buffer) is converted to
+    float at every pixel and its layer arithmetic done there: the coordinate times the count, floors, the wrap's
+    division, the clamp to count - 1. Constant 1400 (render/draw.cpp, ssasr_gpu_stack_layers_spec): 3 bits for each of
+    fetch constants 8-15, k != 0 when the draw's stacked texture there has 2^(k-1) layers (a power of two up to 64, so
+    every product and quotient of it is exact: the GPU's FMUL and MUFU.RCP of a power of two give what the compiler's
+    folding gives). `float(SIZE.z)` of a sampler2DArray binding whose texture word is fetch constant r's 3D word (r 8-15)
+    takes it then. Default 0: the size read as before. Pixel shaders only."""
+    if 'g_ssasrLayers' in text or 'g_UboTexSize' not in text:
+        return text
+    words = _texb_words(text)
+    types = {int(m.group(2)): m.group(1) for m in re.finditer(r'uniform (\w+) dk_tex_b(\d+);', text)}
+    done = 0
+    for m in _LAYERS_SIZE.finditer(text):
+        var, b = m.group(1), int(m.group(2))
+        if types.get(b) != 'sampler2DArray':
+            continue
+        word = words.get(b)
+        if word is None or not 128 <= word < 256 or word % 4:
+            continue
+        r = (word - 128) // 4
+        if not 8 <= r < 16:
+            continue
+        sh = 3 * (r - 8)
+        k = f'((g_ssasrLayers >> {sh}u) & 7u)'
+        new = text.replace(f'float({var}.z)', _sun_sel(f'{k} != 0u', f'float(1u << ({k} - 1u))', f'float({var}.z)'))
+        if new != text:
+            text = new
+            done += 1
+    # the same size read inline: float(uvec3(SIZE).z)
+    out, i = [], 0
+    for m in re.finditer(r'float\(uvec3\(\(\(g_banjoTxq == 1u\) \? ivec3\(g_UboTexSize\.v\[(\d+)u\]\.xyz\)', text):
+        if m.start() < i:
+            continue
+        b = int(m.group(1))
+        u_end = _paren_end(text, m.start() + len('float(uvec3'))
+        word = words.get(b)
+        if u_end < 0 or not text.startswith('.z)', u_end) or types.get(b) != 'sampler2DArray' or word is None or                 not 128 <= word < 256 or word % 4 or not 8 <= (word - 128) // 4 < 16:
+            continue
+        sh = 3 * ((word - 128) // 4 - 8)
+        k = f'((g_ssasrLayers >> {sh}u) & 7u)'
+        out.append(text[i:m.start()] + _sun_sel(f'{k} != 0u', f'float(1u << ({k} - 1u))', text[m.start():u_end + 3]))
+        i = u_end + 3
+        done += 1
+    out.append(text[i:])
+    text = ''.join(out)
+    if not done:
+        return text
+    return _sun_verify_finish(insert_globals(text, LAYERS_DECL))
+
+
+FLTNEG_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1403\n#define SPIRV_CROSS_CONSTANT_ID_1403 0u\n#endif\n'
+               'const bool g_ssasrFltNeg = SPIRV_CROSS_CONSTANT_ID_1403 != 0u;\n')
+
+
+def pass_fltneg(text):
+    """Renut's Xenos clamps (rcp, rsq, log...: clamp(x, -FLT_MAX, FLT_MAX)) read FLT_MAX from the shared constants
+    (v[83].w) and negate it in the shader: an instruction, and a register held from there to the shader's last clamp.
+    Constant 1403 = 1 (render/draw.cpp, ssasr_gpu_flt_max_neg): every draw's shared constants hold -FLT_MAX at
+    v[94].w (SharedConstants::pad_1512[1]), so each negation reads it instead: the same bits. Both stages."""
+    if 'g_ssasrFltNeg' in text:
+        return text
+    m = re.search(r'\bfloat (_\d+) = uintBitsToFloat\(g_UboShared\.v\[83u\]\.w\);', text)
+    if not m or not re.search(r'\bv\[97\];\s*\}\s*g_UboShared;', text):
+        return text
+    var = m.group(1)
+    frag = not re.search(r'\bgl_Position\b', text)
+    repl = _sun_sel('g_ssasrFltNeg', 'uintBitsToFloat(g_UboShared.v[94u].w)', f'-{var}', frag)
+    new = re.sub(r'(?<=[(,=?:] )-' + var + r'\b(?!\.)|(?<=\()-' + var + r'\b(?!\.)', lambda _m: repl, text)
+    if new == text:
+        return text
+    new = insert_globals(new, FLTNEG_DECL)
+    return _sun_verify_finish(new) if frag else new
+
+
+STEP_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1401\n#define SPIRV_CROSS_CONSTANT_ID_1401 0u\n#endif\n'
+             'const uint g_ssasrStepKnown0 = SPIRV_CROSS_CONSTANT_ID_1401;\n'
+             '#ifndef SPIRV_CROSS_CONSTANT_ID_1402\n#define SPIRV_CROSS_CONSTANT_ID_1402 0u\n#endif\n'
+             'const uint g_ssasrStepKnown1 = SPIRV_CROSS_CONSTANT_ID_1402;\n')
+STEPSIZE_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1404\n#define SPIRV_CROSS_CONSTANT_ID_1404 0u\n#endif\n'
+                 'const bool g_ssasrStepSize = SPIRV_CROSS_CONSTANT_ID_1404 != 0u;\n')
+STEPRCP_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1405\n#define SPIRV_CROSS_CONSTANT_ID_1405 0u\n#endif\n'
+                'const bool g_ssasrStepRcp = SPIRV_CROSS_CONSTANT_ID_1405 != 0u;\n')
+_STEP_CODE = re.compile(r'\buint (_\d+) = g_sasrtOneX \? 0u : (.*);$', re.M)
+_STEP_WORD = re.compile(r'g_UboShared\.v\[(\d+)u\]\.([xyzw]) >> 26u')
+_STEP_SIZEVAR = re.compile(r'\buvec([23]) (_\d+) = uvec[23]\(\(\(g_banjoTxq == 1u\) \? ivec[23]\(g_UboTexSize\.v\[(\d+)u\]')
+
+
+def _step_context(text):
+    """(binding of each size variable, the texture word byte of each scale code variable, texb words)."""
+    sizevars = {m.group(2): int(m.group(3)) for m in _STEP_SIZEVAR.finditer(text)}
+    codes = {}
+    for m in _STEP_CODE.finditer(text):
+        w = _STEP_WORD.findall(m.group(2))
+        if len(set(w)) == 1:
+            v, c = w[0]
+            codes[m.group(1)] = int(v) * 16 + 'xyzw'.index(c) * 4
+    return sizevars, codes, _texb_words(text)
+
+
+def _size_binding(x, sizevars):
+    """The binding whose size the text x is (`_N.xy` of a size variable, `uvec2(...g_UboTexSize.v[b]...)` of one
+    binding), or None."""
+    x = _strip_parens(x)
+    m = re.fullmatch(r'(_\d+)\.xy', x)
+    if m:
+        return sizevars.get(m.group(1))
+    bs = set(int(b) for b in re.findall(r'g_UboTexSize\.v\[(\d+)u\]', x))
+    if x.startswith('uvec2(') and _paren_end(x, 5) == len(x) and len(bs) == 1 and \
+            not re.search(r'\b_\d+\b', x) and 'gl_' not in x:
+        return bs.pop()
+    return None
+
+
+def _roundtrip_at(text, j, sizevars, codes, words):
+    """text[j:] starts `vec2(uvec2(roundEven(vec2(X) / vec2(CHAIN))))`: (end, binding, d, r) when X is one binding's size,
+    CHAIN's scale code is that binding's texture word's (a 2D or 3D word of fetch constant r < 16), else None."""
+    if not text.startswith('vec2(uvec2(roundEven(vec2(', j):
+        return None
+    end = _paren_end(text, j + 4)
+    u_end = _paren_end(text, j + 10)  # uvec2(...)
+    r_end = _paren_end(text, j + 20)  # roundEven(...)
+    if end < 0 or u_end < 0 or r_end != u_end - 1 or end not in (u_end + 1, u_end + 4) or             (end == u_end + 4 and not text.startswith('.xy)', u_end)):
+        return None  # vec2(uvec2(roundEven(...))) or vec2(uvec2(roundEven(...)).xy)
+    inner = text[j + len('vec2(uvec2(roundEven('):r_end - 1]  # vec2(X) / vec2(CHAIN)
+    x_end = _paren_end(inner, 4)
+    if x_end < 0 or not inner.startswith(' / vec2(', x_end) or _paren_end(inner, x_end + 7) != len(inner):
+        return None
+    b = _size_binding(inner[5:x_end - 1], sizevars)
+    if b is None:
+        return None
+    chain = inner[x_end + 8:-1]
+    mv = re.search(r'\((_\d+) == \d+u\)', chain)
+    if not mv or mv.group(1) not in codes:
+        return None
+    word = codes[mv.group(1)]
+    if words.get(b) != word or word >= 256 or word % 4:
+        return None
+    d, r = word // 128, (word % 128) // 4
+    if r >= 16:
+        return None
+    return end, b, d, r
+
+
+def pass_scaledsize(text):
+    """A fetch's texel step divides by the texture's size at the draw's scale, `vec2(uvec2(roundEven(vec2(SIZE) /
+    FACTOR)))`: the size converted, a seven-way select of the factor on the texture word's scale code (two of them a
+    constant buffer height over 720), its reciprocal, the products rounded to integers and converted back: a dozen
+    instructions a fetch constant, a third of them at quarter rate. render/draw.cpp (ssasr_gpu_texel_step_size) proves
+    the result for the draw where every reciprocal the GPU could use gives it (plume::Deko3DTexelStepSize): constant
+    1401 (2D words) / 1402 (3D words) bit r for fetch constant r, and 1404 = 1; plume then pushes it as floats into the
+    texture size buffer's entry 64 + k for binding k (the banjo-dk line's tsx=). The round trip of binding k whose scale
+    code is its own texture word's takes the entry then. Default 0: as before. Pixel shaders only."""
+    if 'g_ssasrStepSize' in text or 'roundEven(vec2(' not in text or 'g_UboTexSize' not in text:
+        return text
+    sizevars, codes, words = _step_context(text)
+    out, i, mask = [], 0, 0
+    while True:
+        j = text.find('vec2(uvec2(roundEven(vec2(', i)
+        if j < 0:
+            out.append(text[i:])
+            break
+        rt = _roundtrip_at(text, j, sizevars, codes, words)
+        if not rt:
+            out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        end, b, d, r = rt
+        cond = f'(g_ssasrStepSize && ((g_ssasrStepKnown{d} >> {r}u) & 1u) != 0u)'
+        out.append(text[i:j] + _sun_sel(cond, f'uintBitsToFloat(g_UboTexSize.v[{64 + b}u].xy)', text[j:end]))
+        mask |= 1 << b
+        i = end
+    if not mask:
+        return text
+    text = ''.join(out)
+    return _step_finish(text, STEPSIZE_DECL, mask)
+
+
+def _step_finish(text, decl, mask):
+    text = text.replace('uvec4 v[64];\n} g_UboTexSize;', 'uvec4 v[96];\n} g_UboTexSize;')
+    m = re.search(r'^// banjo-dk [^\n]*\btsx=0x([0-9a-fA-F]+)', text, re.M)
+    if m:
+        text = text.replace(m.group(0), m.group(0)[:-len(m.group(1))] + '%x' % (int(m.group(1), 16) | mask), 1)
+    else:
+        text = _header_add(text, 'tsx=0x%x' % mask)
+    if 'const uint g_ssasrStepKnown0' not in text:
+        decl = STEP_DECL + decl
+    return _sun_verify_finish(insert_globals(text, decl))
+
+
+def _step_leaves(expr, sizevars, codes, words):
+    """The (binding, d, r) of a texel step's divisor: a ternary (any depth) whose every leaf is the binding's float size
+    (`vec2(X)` of its size) or its round trip (pass scaledsize's or not), all one binding; None otherwise. d / r: the
+    round trip's word (a divisor with none: the binding's own word)."""
+    e = _strip_parens(expr)
+    # a top-level ternary: COND ? A : B
+    depth, q = 0, -1
+    for k, c in enumerate(e):
+        depth += (c == '(') - (c == ')')
+        if c == '?' and depth == 0:
+            q = k
+            break
+    if q >= 0:
+        depth, colon = 0, -1
+        for k in range(q + 1, len(e)):
+            c = e[k]
+            depth += (c == '(') - (c == ')')
+            if depth == 0 and c == '?':
+                return None  # nested without parentheses: not one of the translator's
+            if depth == 0 and c == ':':
+                colon = k
+                break
+        if colon < 0:
+            return None
+        a = _step_leaves(e[q + 1:colon], sizevars, codes, words)
+        b = _step_leaves(e[colon + 1:], sizevars, codes, words)
+        if not a or not b:
+            return None
+        if a[0] != b[0]:
+            return None
+        # the word from the round trip when one has it
+        return a if a[1] is not None else b
+    if e.startswith('vec2(uvec2(roundEven(vec2(') and _paren_end(e, 4) == len(e) and             _roundtrip_at(e, 0, sizevars, codes, words):
+        rt = _roundtrip_at(e, 0, sizevars, codes, words)
+        return (rt[1], rt[2], rt[3]) if rt else None
+    if e.startswith('dk_sun_check(') and _paren_end(e, 12) == len(e):
+        args = _top_args(e[13:-1])
+        if len(args) == 2:
+            a = _step_leaves(args[0], sizevars, codes, words)
+            b = _step_leaves(args[1], sizevars, codes, words)
+            if a and b and a[0] == b[0]:
+                return a if a[1] is not None else b
+        return None
+    if e.startswith('uintBitsToFloat(g_UboTexSize.v[') and e.endswith('].xy)'):
+        m = re.fullmatch(r'uintBitsToFloat\(g_UboTexSize\.v\[(\d+)u\]\.xy\)', e)
+        return (int(m.group(1)) - 64, None, None) if m and int(m.group(1)) >= 64 else None
+    if e.startswith('vec2(') and _paren_end(e, 4) == len(e):
+        b = _size_binding(e[5:-1], sizevars)
+        return (b, None, None) if b is not None else None
+    return None
+
+
+def pass_rcptab(text):
+    """A fetch's texel step is K / SIZE (K the fetch's offset in texels, SIZE the texture's size at the draw's scale):
+    MUFU.RCP of each component (quarter rate) and a product. render/draw.cpp (ssasr_gpu_texel_step_rcp) has the GPU's
+    own reciprocals of 1-16384 (backend/video.cpp: a compute shader's 1.0 / n at start) and proves SIZE for the draw
+    (constants 1401 / 1402 as pass scaledsize reads them, 1405 = 1); plume pushes the reciprocals of SIZE into entry
+    64 + k (.zw). `vec2(K) / D`, D a divisor of one binding k's sizes (its float size, its round trip), is then
+    `vec2(K) * entry.zw`: the product the GPU made of the same reciprocal, the same expression shape (a product feeding
+    the coordinate's sum). Default 0: as before. Pixel shaders only."""
+    if 'g_ssasrStepRcp' in text or 'g_UboTexSize' not in text:
+        return text
+    sizevars, codes, words = _step_context(text)
+    pat = re.compile(r'vec2\((-?[0-9.]+(?:, -?[0-9.]+)?)\) / \(')
+    out, i, mask = [], 0, 0
+    for m in pat.finditer(text):
+        if m.start() < i:
+            continue
+        open_at = m.end() - 1
+        end = _paren_end(text, open_at)
+        if end < 0:
+            continue
+        leaf = _step_leaves(text[open_at:end], sizevars, codes, words)
+        if not leaf:
+            continue
+        b, d, r = leaf
+        if d is None:
+            word = words.get(b)
+            if word is None or word >= 256 or word % 4:
+                continue
+            d, r = word // 128, (word % 128) // 4
+            if r >= 16:
+                continue
+        k = f'vec2({m.group(1)})'
+        cond = f'(g_ssasrStepRcp && ((g_ssasrStepKnown{d} >> {r}u) & 1u) != 0u)'
+        out.append(text[i:m.start()] +
+                   _sun_sel(cond, f'{k} * uintBitsToFloat(g_UboTexSize.v[{64 + b}u].zw)', f'{k} / {text[open_at:end]}'))
+        mask |= 1 << b
+        i = end
+    if not mask:
+        return text
+    out.append(text[i:])
+    return _step_finish(''.join(out), STEPRCP_DECL, mask)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: preshader — a pixel shader's uniform-only arithmetic made once a draw on the CPU (ssasr-nx, 2026-12-01, the
+# Sunshine Tour shader work; A/B 334, constant 1406)
+
+PRE_BASE = 257   # the pixel constant buffer's registers 257-264 (render/draw.cpp kPreshaderRegisters)
+PRE_SLOTS = 32
+PRE_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1406\n#define SPIRV_CROSS_CONSTANT_ID_1406 0u\n#endif\n'
+            'const bool g_ssasrPre = SPIRV_CROSS_CONSTANT_ID_1406 != 0u;\n')
+# ssasr-nx (2026-12-01, the second set): the parts that also take reciprocals and min / max / clamp against a constant
+# other than zero, in registers 265-271 (28 slots), read with constant 1408 (ssasr_gpu_preshader_rcp).
+PRX_BASE = 265
+PRX_SLOTS = 28
+PRX_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1408\n#define SPIRV_CROSS_CONSTANT_ID_1408 0u\n#endif\n'
+            'const bool g_ssasrPre2 = SPIRV_CROSS_CONSTANT_ID_1408 != 0u;\n')
+_PRE_TOKEN = re.compile(r'\s*(?:(\d+\.\d*(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+|\d+u?)|([A-Za-z_]\w*)|'
+                        r'(&&|\|\||\^\^|==|!=|<=|>=|<<|>>|[-+*/%<>!~&|^?:()\[\],.]))')
+_PRE_BIN = {'||': 1, '^^': 2, '&&': 3, '|': 4, '^': 5, '&': 6, '==': 7, '!=': 7, '<': 8, '>': 8, '<=': 8, '>=': 8,
+            '<<': 9, '>>': 9, '+': 10, '-': 10, '*': 11, '/': 11, '%': 11}
+
+
+class _PreNode:
+    __slots__ = ('k', 'v', 'a', 's', 'e', 't')
+
+    def __init__(self, k, v, a, s, e):
+        self.k, self.v, self.a, self.s, self.e, self.t = k, v, a, s, e, None
+
+
+def _pre_tokens(text):
+    out, i = [], 0
+    while i < len(text):
+        m = _PRE_TOKEN.match(text, i)
+        if not m or m.end() == i:
+            if text[i:].strip() == '':
+                break
+            return None
+        start = m.start(m.lastindex)
+        kind = ('num', 'id', 'op')[m.lastindex - 1]
+        out.append((kind, m.group(m.lastindex), start, m.end()))
+        i = m.end()
+    return out
+
+
+class _PreParser:
+    def __init__(self, toks):
+        self.t, self.i = toks, 0
+
+    def peek(self, k=0):
+        return self.t[self.i + k] if self.i + k < len(self.t) else (None, None, -1, -1)
+
+    def take(self, val=None):
+        tok = self.peek()
+        if tok[0] is None or (val is not None and tok[1] != val):
+            raise ValueError('parse')
+        self.i += 1
+        return tok
+
+    def expr(self):
+        c = self.binary(1)
+        if self.peek()[1] == '?':
+            self.take('?')
+            a = self.expr()
+            self.take(':')
+            b = self.expr()
+            return _PreNode('tern', None, [c, a, b], c.s, b.e)
+        return c
+
+    def binary(self, prec):
+        lhs = self.unary()
+        while True:
+            tok = self.peek()
+            p = _PRE_BIN.get(tok[1]) if tok[0] == 'op' else None
+            if p is None or p < prec:
+                return lhs
+            self.take()
+            rhs = self.binary(p + 1)
+            lhs = _PreNode('bin', tok[1], [lhs, rhs], lhs.s, rhs.e)
+
+    def unary(self):
+        tok = self.peek()
+        if tok[0] == 'op' and tok[1] in ('-', '!', '~', '+'):
+            self.take()
+            x = self.unary()
+            return _PreNode('un', tok[1], [x], tok[2], x.e)
+        return self.postfix(self.primary())
+
+    def primary(self):
+        tok = self.take()
+        if tok[0] == 'num':
+            return _PreNode('num', tok[1], [], tok[2], tok[3])
+        if tok[0] == 'id':
+            if self.peek()[1] == '(':
+                self.take('(')
+                args = []
+                if self.peek()[1] != ')':
+                    args.append(self.expr())
+                    while self.peek()[1] == ',':
+                        self.take(',')
+                        args.append(self.expr())
+                end = self.take(')')
+                return _PreNode('call', tok[1], args, tok[2], end[3])
+            return _PreNode('id', tok[1], [], tok[2], tok[3])
+        if tok[1] == '(':
+            x = self.expr()
+            end = self.take(')')
+            return _PreNode('paren', None, [x], tok[2], end[3])
+        raise ValueError('parse')
+
+    def postfix(self, x):
+        while True:
+            tok = self.peek()
+            if tok[1] == '.':
+                self.take('.')
+                name = self.take()
+                x = _PreNode('mem', name[1], [x], x.s, name[3])
+            elif tok[1] == '[':
+                self.take('[')
+                idx = self.expr()
+                end = self.take(']')
+                x = _PreNode('idx', None, [x, idx], x.s, end[3])
+            else:
+                return x
+
+
+def _pre_parse(text):
+    toks = _pre_tokens(text)
+    if not toks:
+        return None
+    p = _PreParser(toks)
+    try:
+        n = p.expr()
+    except (ValueError, IndexError, RecursionError):
+        return None
+    return n if p.i == len(toks) else None
+
+
+_PRE_COMP = {'x': 0, 'y': 1, 'z': 2, 'w': 3}
+_PRE_FCMP = {'<': 'flt', '<=': 'fle', '>': 'fgt', '>=': 'fge', '==': 'feq', '!=': 'fne'}
+_PRE_UCMP = {'<': 'ult', '<=': 'ule', '>': 'ugt', '>=': 'uge', '==': 'ieq', '!=': 'ine'}
+_PRE_SCMP = {'<': 'slt', '<=': 'sle', '>': 'sgt', '>=': 'sge', '==': 'ieq', '!=': 'ine'}
+_PRE_COSTLY = {'fadd', 'fsub', 'fmul', 'flt', 'fle', 'fgt', 'fge', 'feq', 'fne', 'f2u', 'f2i', 'u2f', 'i2f', 'b2f',
+               'floor', 'ceil', 'trunc', 'sel', 'frcp', 'fmin', 'fmax'}
+_PRE_EXT = {'frcp', 'fmin', 'fmax'}
+
+
+def _pre_nonzero_const(toks):
+    """A constant other than zero and NaN: a float literal, or the clamps' FLT_MAX (v[83].w) or its negation."""
+    if toks in (['S83.3'], ['S83.3', 'fneg']):
+        return True
+    if len(toks) == 1 and toks[0].startswith('K'):
+        b = int(toks[0][1:], 16)
+        return (b & 0x7FFFFFFF) != 0 and (b & 0x7F800000) != 0 and (b & 0x7F800000) != 0x7F800000
+    return False
+
+
+def _pre_uniform_index(n):
+    """g_UboPixel.v[Nu].c -> ('P', N, c); g_UboShared.v[Nu].c -> ('S', N, c); else None."""
+    if n.k != 'mem' or n.v not in _PRE_COMP:
+        return None
+    ix = n.a[0]
+    if ix.k != 'idx' or ix.a[0].k != 'mem' or ix.a[0].v != 'v' or ix.a[0].a[0].k != 'id':
+        return None
+    blk = ix.a[0].a[0].v
+    i = ix.a[1]
+    if i.k != 'num' or not re.fullmatch(r'\d+u?', i.v):
+        return None
+    reg = int(i.v.rstrip('u'))
+    if blk == 'g_UboPixel' and reg < 256:
+        return ('P', reg, _PRE_COMP[n.v])
+    if blk == 'g_UboShared' and reg < 97:
+        return ('S', reg, _PRE_COMP[n.v])
+    return None
+
+
+def _pre_float_bits(text):
+    import struct
+    v = float(text)
+    b = struct.unpack('<I', struct.pack('<f', v))[0]
+    if struct.unpack('<f', struct.pack('<I', b))[0] != v:
+        return None  # not exactly a single (the compiler would round it: leave it to the compiler)
+    return b
+
+
+class _PreCtx:
+    def __init__(self, types, defs):
+        self.types, self.defs, self.memo = types, defs, {}
+        self.ext = False  # the second set's operations (reciprocals, min / max / clamp against a constant)
+
+    def prog(self, n, parent=None):
+        """(type, tokens) of n when it is uniform and every op is exact on the CPU, else None. 'parent': the operator
+        above (a product under + or - may be fused by the GPU: not taken)."""
+        k = n.k
+        if k == 'paren':
+            return self.prog(n.a[0], parent)
+        if k == 'num':
+            v = n.v
+            if v.endswith('u'):
+                return ('uint', [f'K{int(v[:-1]) & 0xFFFFFFFF:x}'])
+            if '.' in v or 'e' in v or 'E' in v:
+                b = _pre_float_bits(v)
+                return ('float', [f'K{b:x}']) if b is not None else None
+            return ('int', [f'K{int(v) & 0xFFFFFFFF:x}'])
+        if k == 'id':
+            if n.v in ('true', 'false'):
+                return ('bool', ['K1' if n.v == 'true' else 'K0'])
+            d = self.defs.get(n.v)
+            if d is None:
+                return None
+            key = (n.v, self.ext)
+            if key not in self.memo:
+                self.memo[key] = None  # cycles
+                r = self.prog(d)
+                self.memo[key] = r if r and r[0] == self.types.get(n.v) else None
+            return self.memo[key]
+        if k == 'mem':
+            u = _pre_uniform_index(n)
+            if not u:
+                return None
+            return ('float' if u[0] == 'P' else 'uint', [f'{u[0]}{u[1]}.{u[2]}'])
+        if k == 'un':
+            x = self.prog(n.a[0], n.v if n.v == '-' else None)
+            if not x:
+                return None
+            t, p = x
+            if n.v == '-' and t == 'float':
+                return ('float', p + ['fneg'])
+            if n.v == '-' and t in ('int', 'uint'):
+                return (t, ['K0'] + p + ['isub'])
+            if n.v == '!' and t == 'bool':
+                return ('bool', p + ['bnot'])
+            if n.v == '~' and t in ('int', 'uint'):
+                return (t, p + ['inot'])
+            return None
+        if k == 'bin':
+            op = n.v
+            a = self.prog(n.a[0], op)
+            b = self.prog(n.a[1], op)
+            if not a or not b:
+                return None
+            ta, tb = a[0], b[0]
+            if ta != tb:
+                return None
+            t = ta
+            if t == 'float':
+                if op in ('+', '-'):
+                    return ('float', a[1] + b[1] + ['fadd' if op == '+' else 'fsub'])
+                if op == '*':
+                    if parent in ('+', '-'):
+                        return None  # the GPU may fuse it with the sum
+                    return ('float', a[1] + b[1] + ['fmul'])
+                if op in _PRE_FCMP:
+                    return ('bool', a[1] + b[1] + [_PRE_FCMP[op]])
+                if op == '/':
+                    # the GPU's A / B: A times MUFU.RCP of B (1.0 / B: the reciprocal alone; the second set); B a
+                    # literal: the compiler's reciprocal (folded: correctly rounded) instead, a product (both sets)
+                    if len(b[1]) == 1 and b[1][0].startswith('K'):
+                        import struct
+                        bv = struct.unpack('<f', struct.pack('<I', int(b[1][0][1:], 16)))[0]
+                        if bv == 0.0 or bv != bv or abs(bv) == float('inf'):
+                            return None
+                        rb = struct.unpack('<I', struct.pack('<f', 1.0 / bv))[0]
+                        if (rb & 0x7F800000) == 0 or a[1] == ['K3f800000']:
+                            return None  # a denormal (flushed or not) or a constant: left to the compiler
+                        if parent in ('+', '-'):
+                            return None
+                        return ('float', a[1] + [f'K{rb:x}', 'fmul'])
+                    if not self.ext:
+                        return None
+                    if a[1] == ['K3f800000']:
+                        return ('float', b[1] + ['frcp'])
+                    if parent in ('+', '-'):
+                        return None  # the GPU may fuse the product with the sum
+                    return ('float', a[1] + b[1] + ['frcp', 'fmul'])
+                return None
+            if t in ('uint', 'int'):
+                ops = {'+': 'iadd', '-': 'isub', '*': 'imul', '&': 'iand', '|': 'ior', '^': 'ixor'}
+                if op in ops:
+                    return (t, a[1] + b[1] + [ops[op]])
+                if op in ('<<', '>>'):
+                    # a literal amount below 32 only (the GPU's shifts by 32 or more are not GLSL's to say)
+                    sh = n.a[1].a[0] if n.a[1].k == 'paren' else n.a[1]
+                    if sh.k != 'num' or not re.fullmatch(r'\d+u?', sh.v) or int(sh.v.rstrip('u')) >= 32:
+                        return None
+                    return (t, a[1] + b[1] + ['ishl' if op == '<<' else ('ushr' if t == 'uint' else 'sshr')])
+                cmp = _PRE_UCMP if t == 'uint' else _PRE_SCMP
+                if op in cmp:
+                    return ('bool', a[1] + b[1] + [cmp[op]])
+                return None
+            if t == 'bool':
+                ops = {'&&': 'band', '||': 'bor', '==': 'ieq', '!=': 'ine', '^^': 'ine'}
+                if op in ops:
+                    return ('bool', a[1] + b[1] + [ops[op]])
+            return None
+        if k == 'tern':
+            c = self.prog(n.a[0])
+            a = self.prog(n.a[1], parent)
+            b = self.prog(n.a[2], parent)
+            if not c or not a or not b or c[0] != 'bool' or a[0] != b[0]:
+                return None
+            return (a[0], c[1] + a[1] + b[1] + ['sel'])
+        if k == 'call':
+            f, args = n.v, n.a
+            if f == 'dk_sel' and len(args) == 3:
+                c = self.prog(args[0])
+                a = self.prog(args[1], parent)
+                b = self.prog(args[2], parent)
+                if not c or not a or not b or c[0] != 'bool' or a[0] != b[0] or a[0] != 'float':
+                    return None
+                return ('float', c[1] + a[1] + b[1] + ['sel'])
+            if self.ext and f in ('min', 'max') and len(args) == 2:
+                a = self.prog(args[0], f)
+                b = self.prog(args[1], f)
+                if not a or not b or a[0] != 'float' or b[0] != 'float' or \
+                        not (_pre_nonzero_const(a[1]) or _pre_nonzero_const(b[1])):
+                    return None
+                return ('float', a[1] + b[1] + ['f' + f])
+            if self.ext and f == 'clamp' and len(args) == 3:
+                x = self.prog(args[0], f)
+                lo = self.prog(args[1], f)
+                hi = self.prog(args[2], f)
+                if not x or not lo or not hi or {x[0], lo[0], hi[0]} != {'float'} or \
+                        not (_pre_nonzero_const(lo[1]) and _pre_nonzero_const(hi[1])):
+                    return None
+                return ('float', x[1] + lo[1] + ['fmax'] + hi[1] + ['fmin'])
+            if len(args) != 1:
+                return None
+            x = self.prog(args[0], f)
+            if not x:
+                return None
+            t, p = x
+            conv = {('float', 'float'): [], ('float', 'uint'): ['u2f'], ('float', 'int'): ['i2f'],
+                    ('float', 'bool'): ['b2f'], ('uint', 'uint'): [], ('uint', 'int'): [], ('uint', 'float'): ['f2u'],
+                    ('uint', 'bool'): [], ('int', 'int'): [], ('int', 'uint'): [], ('int', 'float'): ['f2i'],
+                    ('int', 'bool'): [], ('bool', 'bool'): []}
+            if f in ('float', 'uint', 'int', 'bool') and (f, t) in conv:
+                if f == 'bool' and t != 'bool':
+                    return None
+                return (f, p + conv[(f, t)])
+            if f == 'uintBitsToFloat' and t == 'uint':
+                return ('float', p)
+            if f == 'intBitsToFloat' and t == 'int':
+                return ('float', p)
+            if f == 'floatBitsToUint' and t == 'float':
+                return ('uint', p)
+            if f == 'floatBitsToInt' and t == 'float':
+                return ('int', p)
+            if f in ('floor', 'ceil', 'trunc', 'abs') and t == 'float':
+                return ('float', p + [{'abs': 'fabs'}.get(f, f)])
+            return None
+        return None
+
+
+def _pre_types(text):
+    """The scalar temporaries' types and their single definitions (`TYPE _N = EXPR;`) in the text."""
+    types, defs = {}, {}
+    for m in re.finditer(r'^\s*(float|uint|int|bool) (_\d+) = (.+);$', text, re.M):
+        if m.group(2) in types:
+            types[m.group(2)] = None  # defined twice: not a single definition
+            defs.pop(m.group(2), None)
+            continue
+        types[m.group(2)] = m.group(1)
+        d = _pre_parse(m.group(3))
+        if d is not None:
+            defs[m.group(2)] = d
+    for m in re.finditer(r'^\s*(?:float|uint|int|bool|vec[234]|uvec[234]|ivec[234]|bvec[234]) (_\d+);$', text, re.M):
+        types[m.group(1)] = None  # assigned in branches: not a definition
+        defs.pop(m.group(1), None)
+    for m in re.finditer(r'^\s*(_\d+)(?:\.\w+)? = ', text, re.M):
+        types[m.group(1)] = None  # assigned later
+        defs.pop(m.group(1), None)
+    return types, defs
+
+
+def pass_preshader(text):
+    """Renut's translator leaves the game's own constant arithmetic to every pixel: `1.0 - c7.w`, `c13.z - c13.y`,
+    `0.0 < -c55.w`, conversions of the loop and bool words. Each such uniform-only part (pixel float constants, shared
+    words, literals; up to 32 a shader) whose operations a CPU makes bit for bit (sums, differences, negations,
+    compares, selects, conversions, floors; a product only where nothing adds to it, the GPU fusing a product into a
+    sum; no division, min, max or other function: their GPU results are not the CPU's for every input) is made once a
+    draw by render/draw.cpp (PushPreshaderLocked: the program on the banjo-dk line's pre=, each float operation with the
+    GPU's flush of denormals to zero and its NaN) into the pixel constant buffer's registers 257-264, read there when
+    constant 1406 is 1 (ssasr_gpu_preshader). Default 0: as before. Pixel shaders only."""
+    if 'g_ssasrPre' in text or 'g_UboPixel' not in text:
+        return text
+    span = main_span(text)
+    if not span:
+        return text
+    a0, b0 = span
+    types, defs = _pre_types(text)
+    ctx = _PreCtx(types, defs)
+    slots, slots2 = [], []  # (type, tokens): the first set's (1406), the second's (1408)
+    keyed, keyed2 = {}, {}
+    edits = []  # (start, end, replacement) in text
+
+    def slot_read(t, reg, comp):
+        v = f'g_UboPixel.v[{reg}u].{comp}'
+        return {'float': v, 'uint': f'floatBitsToUint({v})', 'int': f'floatBitsToInt({v})',
+                'bool': f'(floatBitsToUint({v}) != 0u)'}[t]
+
+    def take(r, second):
+        sl, ky, lim, base = (slots2, keyed2, PRX_SLOTS, PRX_BASE) if second else (slots, keyed, PRE_SLOTS, PRE_BASE)
+        key = (r[0], ' '.join(r[1]))
+        if key not in ky:
+            if len(sl) >= lim:
+                return None
+            ky[key] = len(sl)
+            sl.append(r)
+        k = ky[key]
+        return slot_read(r[0], base + k // 4, 'xyzw'[k % 4])
+
+    def worth(n, r):
+        return r and r[0] in ('float', 'uint', 'int', 'bool') and any(tk in _PRE_COSTLY for tk in r[1]) and \
+            not (n.k == 'un' and n.v == '-') and not (n.k == 'call' and n.v in ('abs', 'uintBitsToFloat',
+                                                                             'floatBitsToUint'))
+
+    for m in re.finditer(r'^[^\n]*$', text[a0:b0], re.M):
+        line = m.group(0)
+        if ';' not in line or line.lstrip().startswith(('//', '#')):
+            continue
+        eq = re.match(r'^(\s*(?:(?:float|uint|int|bool|vec[234]|uvec[234]|ivec[234]|bvec[234]) )?_[\w.]+ = )(.+);$',
+                      line)
+        if not eq:
+            continue
+        rhs_at = a0 + m.start() + len(eq.group(1))
+        rhs = eq.group(2)
+        root = _pre_parse(rhs)
+        if root is None:
+            continue
+
+        def rebuild(n):
+            out, at = [], n.s
+            for c in sorted(n.a, key=lambda c: c.s):
+                out.append(rhs[at:c.s])
+                out.append(rewrite(c, n.v if n.k in ('bin', 'un', 'call') else None))
+                at = c.e
+            out.append(rhs[at:n.e])
+            return ''.join(out)
+
+        def rewrite(n, parent):
+            if n.k == 'paren':
+                return '(' + rewrite(n.a[0], parent) + ')'
+            if n.k in ('bin', 'tern', 'call', 'un'):
+                ctx.ext = False
+                r = ctx.prog(n, parent)
+                if worth(n, r):
+                    read = take(r, False)
+                    if read:
+                        return _sun_sel('g_ssasrPre', read, rhs[n.s:n.e])
+                ctx.ext = True
+                r2 = ctx.prog(n, parent)
+                ctx.ext = False
+                if worth(n, r2) and any(tk in _PRE_EXT for tk in r2[1]):
+                    read = take(r2, True)
+                    if read:
+                        return _sun_sel('g_ssasrPre2', read, rebuild(n))
+            return rebuild(n)
+
+        new = rewrite(root, None)
+        if new != rhs:
+            edits.append((rhs_at, rhs_at + len(rhs), new))
+    if not slots and not slots2:
+        return text
+    for s, e, r in sorted(edits, reverse=True):
+        text = text[:s] + r + text[e:]
+    top = PRX_BASE + 7 if slots2 else PRE_BASE + 8
+    text = re.sub(r'vec4 v\[(\d+)\];(\s*\}\s*g_UboPixel;)',
+                  lambda mm: f'vec4 v[{max(int(mm.group(1)), top)}];{mm.group(2)}', text, count=1)
+    if slots:
+        prog = ';'.join(('f' if t == 'float' else 'u') + ',' + ','.join(toks) for t, toks in slots)
+        text = _header_add(text, 'pre=' + prog)
+    if slots2:
+        prog = ';'.join(('f' if t == 'float' else 'u') + ',' + ','.join(toks) for t, toks in slots2)
+        text = _header_add(text, 'prx=' + prog)
+    decl = (PRE_DECL if slots else '') + (PRX_DECL if slots2 else '')
+    return _sun_verify_finish(insert_globals(text, decl))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: clampcensus — where the Xenos clamps change a value (ssasr-nx, 2026-12-01; the user: "Add the census"; constant
+# 1409, render/draw.cpp ssasr_diag_clamp_census, off)
+CLAMPC_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_1409\n#define SPIRV_CROSS_CONSTANT_ID_1409 0u\n#endif\n'
+               'const bool g_ssasrClampCensus = SPIRV_CROSS_CONSTANT_ID_1409 != 0u;\n')
+CLAMPC_FUNCS = ('bool g_dkClampFired = false;\n'
+                'float dk_clamp_census(float x, float lo, float hi) { g_dkClampFired = g_dkClampFired || '
+                '!(abs(x) <= hi); return clamp(x, lo, hi); }\n')
+
+
+def pass_clampcensus(text):
+    """Renut's translator clamps every reciprocal and reciprocal square root to +-FLT_MAX (the Xenos' _CLAMP forms):
+    clamp(x, -FLT_MAX, FLT_MAX), two FMNMX each. The clamp changes x only for an infinity (the reciprocal of a zero) or a
+    NaN. With constant 1409 = 1 (render/draw.cpp ssasr_diag_clamp_census, a test) each such clamp also notes whether it
+    did, and a pixel where any did is painted cyan: how often a race needs them. Default 0: as before. Pixel shaders."""
+    if 'g_ssasrClampCensus' in text or 'out_var_SV_Target0' not in text:
+        return text
+    m = re.search(r'\bfloat (_\d+) = uintBitsToFloat\(g_UboShared\.v\[83u\]\.w\);', text)
+    if not m:
+        return text
+    hi = m.group(1)
+    lo = re.search(r'\bfloat (_\d+) = -' + hi + ';', text)
+    los = {f'-{hi}'} | ({lo.group(1)} if lo else set())
+    span = main_span(text)
+    if not span:
+        return text
+    a0, b0 = span
+    body = text[a0:b0]
+    out, i, n = [], 0, 0
+    for mm in re.finditer(r'\bclamp\(', body):
+        if mm.start() < i:
+            continue
+        end = _paren_end(body, mm.start() + 5)
+        if end < 0:
+            continue
+        args = _top_args(body[mm.start() + 6:end - 1])
+        if len(args) == 3 and args[2].strip() == hi and args[1].strip() in los:
+            out.append(body[i:mm.start()] + f'(g_ssasrClampCensus ? dk_clamp_census({args[0].strip()}, {args[1].strip()}, '
+                       f'{hi}) : {body[mm.start():end]})')
+            i = end
+            n += 1
+    if not n:
+        return text
+    out.append(body[i:])
+    body = ''.join(out).rstrip() + ('\n    if (g_ssasrClampCensus && g_dkClampFired)\n    {\n'
+                                    '        out_var_SV_Target0 = vec4(0.0, 1.0, 1.0, 1.0);\n    }\n')
+    text = text[:a0] + body + text[b0:]
+    text = insert_before_main(text, CLAMPC_FUNCS)
+    return insert_globals(text, CLAMPC_DECL)
+
+
 PASSES = [
     ('scalecodes', pass_scalecodes),
     ('scale1', pass_scale1),
@@ -3538,6 +4412,9 @@ PASSES = [
     ('scalespec', pass_scalespec),  # ssasr-nx (2026-11-30): the shader census, constants 1350-1355 (A/B 307)
     ('sizert', pass_sizert),  # ssasr-nx (2026-11-30): the shader census, constant 1360 bit 0 (A/B 312)
     ('porigin', pass_porigin),  # ssasr-nx (2026-11-30): the shader census, constant 1378 (A/B 313)
+    ('layers', pass_layers),  # ssasr-nx (2026-12-01): the Sunshine Tour work, constant 1400 (A/B 330)
+    ('scaledsize', pass_scaledsize),  # ssasr-nx (2026-12-01): constants 1401, 1402, 1404 (A/B 332)
+    ('rcptab', pass_rcptab),  # ssasr-nx (2026-12-01): constants 1401, 1402, 1405 (A/B 333); after scaledsize
     ('noearly', pass_noearly),  # vivapinata-nx (2026-11-12): the shader round, constant 976 (A/B 151)
     ('earlykill', pass_earlykill),  # vivapinata-nx (2026-11-12): the shader round, constant 977 (A/B 152)
     ('facesign', pass_facesign),  # sasrt-nx (2026-11-08): the GPU round, constant 928
@@ -3552,6 +4429,9 @@ PASSES = [
     ('expwin', pass_expwin),  # sasrt-nx (2026-11-08): the fourth GPU round, constant 944
     ('expparts', pass_expparts),  # sasrt-nx (2026-11-09): an EXPERIMENT, constant 945 (0: as before)
     ('twinsel', pass_twinsel),  # banjo-nx (2026-11-23): the listed pixel shaders (tools/twinsel_shaders.txt), no constant
+    ('preshader', pass_preshader),  # ssasr-nx (2026-12-01): constants 1406 (A/B 334) and 1408; before fltneg
+    ('clampcensus', pass_clampcensus),  # ssasr-nx (2026-12-01): constant 1409, a test (off); before fltneg
+    ('fltneg', pass_fltneg),  # ssasr-nx (2026-12-01): constant 1403 (A/B 331), both stages
     ('clamp7e3', pass_clamp7e3),  # dishonored-nx (2026-10-31; port 106): constant 990, the last pixel pass
     ('invariant', pass_invariant),  # dishonored-nx (2026-10-30; port 100): vertex shaders, no constant
 ]
@@ -3571,6 +4451,11 @@ STAGE_OF['scalespec'] = 'frag'  # ssasr-nx (2026-11-30): the words are the pixel
 STAGE_OF['vfetch'] = 'vert'  # ssasr-nx (2026-11-30): bound fetches are the vertex shader's
 STAGE_OF['sizert'] = 'frag'  # ssasr-nx (2026-11-30): constant 1360 is set for the pixel shader
 STAGE_OF['porigin'] = 'frag'  # ssasr-nx (2026-11-30): constant 1360 is set for the pixel shader
+STAGE_OF['layers'] = 'frag'  # ssasr-nx (2026-12-01): the pixel shader's fetches
+STAGE_OF['scaledsize'] = 'frag'  # ssasr-nx (2026-12-01): entries 64 + k are the pixel stage's
+STAGE_OF['rcptab'] = 'frag'  # ssasr-nx (2026-12-01)
+STAGE_OF['clampcensus'] = 'frag'  # ssasr-nx (2026-12-01)
+STAGE_OF['preshader'] = 'frag'  # ssasr-nx (2026-12-01): the pixel constant buffer's 257-264
 
 
 def optimise(text, passes=DEFAULT, stage=None, name=None):

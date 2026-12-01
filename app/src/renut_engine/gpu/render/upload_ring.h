@@ -24,7 +24,10 @@ namespace renut::gpu {
 // allocation's offset: the float constants' (all 256 registers) and SharedConstants'.
 // banjo-nx (2026-10-18): 256 registers and a zero register after them (tools/deko3d_glsl_opt.py, pass bonerow: a
 // relative read clamped to 256 reads zeros instead of selecting them).
-constexpr uint32_t kFloatConstantsUboBytes = 256 * 16 + 16;
+// ssasr-nx (2026-12-01): + registers 257-264, the preshader's (render/draw.cpp PushPreshaderLocked, constant 1406); the
+// pushed buffers' stride (rounded to 256 bytes) stays 4352.
+// ssasr-nx (2026-12-01, the second set): + registers 265-271 (constant 1408): 272 registers, the stride itself.
+constexpr uint32_t kFloatConstantsUboBytes = 256 * 16 + 16 + 15 * 16;
 constexpr uint32_t kSharedConstantsUboBytes = 1552;  // sizeof(SharedConstants), render/draw.cpp (2026-10-19: + pixel origin; halo3-nx: + loop constants)
 
 struct UploadAllocation {

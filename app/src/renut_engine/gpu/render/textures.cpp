@@ -922,6 +922,7 @@ void Retire(HostTexture &t) {
   ++g_texture_epoch;  // banjo-nx (CPU proposal 2)
   BumpTextureBindings(t);  // banjo-nx (2026-10-27)
   DepthHandOverForgetLocked(t);  // banjo-nx (2026-10-19, banjo_deko3d_depth_handover)
+  CascadeLayersForgetTextureLocked(t);  // ssasr-nx (2026-12-01, ssasr_cascade_layers)
   if (t.slot != UINT32_MAX && t.slot != kInvalidDescriptor)
     Video::FreeTextureSlotLocked(t.slot);
   t.slot = UINT32_MAX;
@@ -2068,6 +2069,12 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
       if (handed != UINT32_MAX)
         binding.slot = handed;
     }
+    if (resolved->stacked) {  // ssasr-nx (2026-12-01, ssasr_cascade_layers): its slices in the cascades' array
+      const uint32_t layered = CascadeLayersSlotLocked(
+          *resolved, SwizzleMapping(swizzle, resolved->view_swap_red_blue, resolved->host_format), fx);
+      if (layered != UINT32_MAX)
+        binding.slot = layered;
+    }
     binding.stacked = resolved->stacked;
     binding.scale = resolved->scale;
     binding.lod_scale = resolved->extra_levels ? resolved->scale : RenderScale{};
@@ -2269,6 +2276,12 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
         t, SwizzleMapping(swizzle, t.view_swap_red_blue, t.host_format), fx);
     if (handed != UINT32_MAX)
       binding.slot = handed;
+  }
+  if (t.stacked) {  // ssasr-nx (2026-12-01, ssasr_cascade_layers): its slices in the cascades' array
+    const uint32_t layered =
+        CascadeLayersSlotLocked(t, SwizzleMapping(swizzle, t.view_swap_red_blue, t.host_format), fx);
+    if (layered != UINT32_MAX)
+      binding.slot = layered;
   }
   binding.stacked = t.stacked;
   binding.scale = t.scale;

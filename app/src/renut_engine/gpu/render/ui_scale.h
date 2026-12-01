@@ -10,6 +10,8 @@ struct HostSurface;
 }  // namespace renut::gpu
 namespace plume {
 struct RenderRect;
+struct RenderFramebuffer;
+enum class RenderFormat;
 }
 namespace renut::gpu {
 
@@ -26,5 +28,8 @@ bool UiScaleAfterCompositeLocked(HostSurface *surface);
 HostSurface *UiDepthAfterCompositeLocked(HostSurface *depth);
 // ssasr-nx (2026-12-01, ssasr_ui_depth_partial): the same pass in parts (ui_scale.cpp).
 HostSurface *UiDepthPassLocked(HostSurface *depth, bool begin, const plume::RenderRect *rects, uint32_t rect_count);
+// ssasr-nx (2026-12-01, ssasr_cascade_layers): the pass one to one into 'fb' from the float texture in 'source_slot'.
+bool UiDepthCopyLocked(plume::RenderFramebuffer *fb, plume::RenderFormat depth_format, uint32_t source_slot, uint32_t w,
+                       uint32_t h);
 
 }  // namespace renut::gpu

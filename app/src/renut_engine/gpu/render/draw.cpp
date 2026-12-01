@@ -13,6 +13,7 @@
 #include <chrono>
 #include <atomic>
 #include <bit>
+#include <cfenv>  // ssasr-nx (2026-12-01): PushPreshaderLocked's rounding mode
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
@@ -726,7 +727,9 @@ struct SharedConstants {
   // 1504, sasrt-nx (2026-10-20, port 31; 1352 there): g_DepthRemap, a backwards depth range done in the vertex shader on the
   // PC (ComputeViewportSlow), in the room after the clip plane.
   float depth_remap[2];
-  float pad_1512[10];  // to 1552: the 16-byte tail
+  // to 1552: the 16-byte tail. ssasr-nx (2026-12-01): [1] (1516, v[94].w) is -FLT_MAX in every draw (kNegFltMax: the
+  // Xenos clamps' lower bound read as it is, tools/deko3d_glsl_opt.py pass fltneg); banjo-nx's tile twins use [0], [2-9].
+  float pad_1512[10];
 };
 static_assert(offsetof(SharedConstants, sampler_indices) == 384);
 static_assert(offsetof(SharedConstants, booleans) == 512);
@@ -3885,7 +3888,8 @@ bool IsSkinOnceVs(uint64_t hash);
     }
     g.exports = exports != 0;
     g.bound_fetches = bound;
-    g.composite = r.pixel() && CompositePs(r.hash);
+    g.smaa_only = r.pixel() && SmaaOnlyCompositePs(r.hash);  // ssasr-nx (2026-12-01)
+    g.composite = r.pixel() && (CompositePs(r.hash) || g.smaa_only);
     g.skin_once = !r.pixel() && IsSkinOnceVs(r.hash);  // banjo-nx (2026-10-27)
     g.literal_runs = r.entry && r.entry->literalCount ? LiteralRunsOf(r.entry) : nullptr;
     g.has_literals = r.entry && r.entry->literalCount;  // banjo-nx (2026-10-27)
@@ -4117,6 +4121,253 @@ inline bool StageSwapOn() {
 // One stage's float constants (see above); 'ubo' its buffer's address.
 // banjo-nx (2026-11-20, N&B's render thread against renut-nx 1.0.2 in Showdown Town): one copy (noclone): LTO's
 // constant propagation made two 6 KB copies of it, and both ran every draw (the instruction cache; 1.0.2 had one).
+#if defined(PLUME_DEKO3D)
+// ssasr-nx (2026-12-01, the Sunshine Tour shader work; ssasr_gpu_preshader, A/B 334): a pixel shader's uniform-only
+// arithmetic (tools/deko3d_glsl_opt.py pass preshader: its banjo-dk line's pre=, plume::Deko3DShaderPreshader) made here
+// once a draw and pushed into the pixel constant buffer's registers 257-264, which the shader reads with constant 1406.
+// Each operation as the GPU makes it: the registers as the shader reads them (its literals, else the guest's bytes
+// swapped, NaNs and infinities flushed to 0 with banjo_renut_const_nan_flush as CopyAndSwapGroup does), the shared
+// words as the draw's block holds them; every float operation flushes denormal inputs and results to a zero of their
+// sign (the shaders' .ftz) and gives NaN as 0x7FFFFFFF; conversions to integers truncate and saturate (NaN 0); round to
+// nearest even (set here if the thread had another mode). Only sums, products the pass let through (none feeding a
+// sum), compares, selects, conversions, floors and integer operations: their results are the GPU's for every input.
+constexpr u32 kPreshaderRegister = 257, kPreshaderRegisters = 8;
+constexpr u32 kPreshader2Register = 265, kPreshader2Registers = 7;  // ssasr-nx (2026-12-01): the second set (1408)
+static_assert(kFloatConstantsUboBytes >= (kPreshader2Register + kPreshader2Registers) * 16,
+              "the pixel constant buffer holds the preshader's registers");
+struct PreshaderShadow {
+  uint64_t generation = ~0ull;
+  u32 count = 0;
+  u32 words[kPreshaderRegisters * 4] = {};
+};
+PreshaderShadow g_pre_shadow, g_pre2_shadow;
+uint64_t g_pre_draws = 0, g_pre_pushes = 0;
+// ssasr-nx (2026-12-01, ssasr_diag_clamp_census): the preshader's min / max against +-FLT_MAX, and those that changed
+// the value (the clamps the shader would have made at every pixel).
+uint64_t g_pre_clamps = 0, g_pre_clamps_fired = 0;
+[[gnu::always_inline]] inline u32 PreMinMaxCounted(u32 a, u32 b, bool max) {
+  const u32 r = plume::Deko3DGpuMinMax(a, b, max);
+  const bool a_bound = (a & 0x7FFFFFFFu) == 0x7F7FFFFFu, b_bound = (b & 0x7FFFFFFFu) == 0x7F7FFFFFu;
+  if (a_bound != b_bound) {
+    ++g_pre_clamps;
+    g_pre_clamps_fired += r != (a_bound ? b : a);
+  }
+  return r;
+}
+[[gnu::always_inline]] inline u32 PreFtz(u32 b) { return (b & 0x7F800000u) == 0 ? (b & 0x80000000u) : b; }
+[[gnu::always_inline]] inline float PreF(u32 b) {
+  b = PreFtz(b);
+  float f;
+  std::memcpy(&f, &b, 4);
+  return f;
+}
+[[gnu::always_inline]] inline u32 PreB(float f) {
+  if (std::isnan(f))
+    return 0x7FFFFFFFu;
+  u32 b;
+  std::memcpy(&b, &f, 4);
+  return PreFtz(b);
+}
+u32 PreF2u(u32 b) {
+  const float f = PreF(b);
+  if (std::isnan(f) || f <= 0.0f)
+    return 0;
+  if (f >= 4294967296.0f)
+    return 0xFFFFFFFFu;
+  return u32(f);
+}
+u32 PreF2i(u32 b) {
+  const float f = PreF(b);
+  if (std::isnan(f))
+    return 0;
+  if (f <= -2147483648.0f)
+    return 0x80000000u;
+  if (f >= 2147483648.0f)
+    return 0x7FFFFFFFu;
+  return u32(int32_t(f));
+}
+// One program (the first set's or the second's) into 'out' (at most 'max_slots'); false if it did not run.
+bool RunPreshaderProgram(const std::vector<uint32_t> &program, const ShaderRecord &ps, const FloatConstants &constants,
+                         const SharedConstants &sc, u32 *out, u32 max_slots, u32 &count);
+bool SsasrClampCensusOn();  // ssasr-nx (2026-12-01): ssasr_diag_clamp_census, defined with the Sunshine items
+[[gnu::noinline]] void PushPreshaderLocked(plume::RenderCommandList *cmd, const ShaderRecord &ps,
+                                           const FloatConstants &constants, const SharedConstants &sc, uint64_t ubo,
+                                           bool first = true, bool second = false) {
+  if (!ps.host) [[unlikely]] {
+    static uint32_t logged = 0;
+    if (logged++ < 4)
+      RGPU_WARN("[ssasr] preshader: PS {:016X} has no host shader yet at its draw (its registers as they were)",
+                ps.hash);
+    return;
+  }
+  auto &s = State();
+  static const bool clamp_census = SsasrClampCensusOn();
+  if (clamp_census) [[unlikely]] {
+    static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    if (const auto now = std::chrono::steady_clock::now(); now >= next) {
+      next = now + std::chrono::seconds(10);
+      RGPU_INFO("[ssasr] clamp census (ssasr_diag_clamp_census, so far): the preshader's FLT_MAX clamps changed {} "
+                "of {} values ({} programs run, {} pushes)",
+                g_pre_clamps_fired, g_pre_clamps, g_pre_draws, g_pre_pushes);
+    }
+  }
+  for (int set = 0; set < 2; ++set) {
+    if (!(set ? second : first))
+      continue;
+    const std::vector<uint32_t> *prog =
+        set ? plume::Deko3DShaderPreshader2(ps.host) : plume::Deko3DShaderPreshader(ps.host);
+    if (!prog)
+      continue;
+    u32 out[kPreshaderRegisters * 4] = {};
+    u32 count = 0;
+    const u32 max_slots = set ? kPreshader2Registers * 4 : kPreshaderRegisters * 4;
+    ++g_pre_draws;
+    if (!RunPreshaderProgram(*prog, ps, constants, sc, out, max_slots, count)) [[unlikely]] {
+      static uint32_t logged = 0;
+      if (logged++ < 8)
+        RGPU_WARN("[ssasr] preshader: the program of PS {:016X} did not run (its slots left as they were)", ps.hash);
+      continue;
+    }
+    const u32 bytes = (count + 3u) / 4u * 16u;
+    PreshaderShadow &shadow = set ? g_pre2_shadow : g_pre_shadow;
+    if (shadow.generation == s.list_generation && shadow.count >= count &&
+        std::memcmp(shadow.words, out, count * 4) == 0)
+      continue;
+    banjo::renut_gpu::record::PushUniform(cmd, ubo, kFloatConstantsUboBytes,
+                                          (set ? kPreshader2Register : kPreshaderRegister) * 16, out, bytes);
+    if (shadow.generation != s.list_generation) {
+      shadow.generation = s.list_generation;
+      shadow.count = 0;
+    }
+    std::memcpy(shadow.words, out, bytes);
+    shadow.count = std::max(shadow.count, (count + 3u) / 4u * 4u);
+    ++g_pre_pushes;
+  }
+}
+bool RunPreshaderProgram(const std::vector<uint32_t> &program, const ShaderRecord &ps, const FloatConstants &constants,
+                         const SharedConstants &sc, u32 *out, u32 max_slots, u32 &count) {
+  const std::vector<uint32_t> *prog = &program;
+  const ShaderCacheEntry *const entry = ps.entry;
+  const bool nan_flush = banjo::renut_gpu::ConstNanFlushOn();
+  auto reg = [&](u32 r, u32 c) -> u32 {
+    if (entry) {
+      for (u32 i = 0; i < entry->literalCount; ++i) {
+        const ShaderLiteral &l = g_activeShaderLiterals[entry->literalOffset + i];
+        if (l.reg == r)
+          return l.value[c];
+      }
+    }
+    u32 w;
+    std::memcpy(&w, constants.Register(r) + 4 * c, 4);
+    w = __builtin_bswap32(w);
+    if (nan_flush && (w & 0x7F800000u) == 0x7F800000u)
+      w = 0;
+    return w;
+  };
+  const int mode = std::fegetround();
+  if (mode != FE_TONEAREST)
+    std::fesetround(FE_TONEAREST);
+  u32 stack[64];
+  u32 sp = 0;
+  int slot = -1;
+  bool ok = true;
+  const u32 *words = reinterpret_cast<const u32 *>(&sc);
+  const size_t n = prog->size();
+  auto finish = [&] {
+    if (slot >= 0 && slot < int(max_slots))
+      out[slot] = sp == 1 ? stack[0] : 0u;
+    ok = ok && (slot < 0 || sp == 1);
+  };
+  for (size_t i = 0; i < n && ok; ++i) {
+    const u32 w = (*prog)[i], op = w & 0xFFu, arg = w >> 8;
+    u32 a = 0, b = 0, c = 0;
+    // pops (stack depth checked: the pass's programs are well formed, a bad one is not pushed)
+    auto pop = [&]() -> u32 {
+      if (!sp) {
+        ok = false;
+        return 0;
+      }
+      return stack[--sp];
+    };
+    auto push = [&](u32 v) {
+      if (sp < 64)
+        stack[sp++] = v;
+      else
+        ok = false;
+    };
+    using namespace plume;
+    switch (op) {
+    case Deko3DPreSlot:
+      finish();
+      ++slot;
+      sp = 0;
+      break;
+    case Deko3DPreP: push(reg(arg >> 2, arg & 3u)); break;
+    case Deko3DPreS: push((arg >> 2) < 97u ? words[(arg >> 2) * 4 + (arg & 3u)] : 0u); break;
+    case Deko3DPreK:
+      if (i + 1 < n)
+        push((*prog)[++i]);
+      else
+        ok = false;
+      break;
+    case Deko3DPreFadd: b = pop(); a = pop(); push(PreB(PreF(a) + PreF(b))); break;
+    case Deko3DPreFsub: b = pop(); a = pop(); push(PreB(PreF(a) - PreF(b))); break;
+    case Deko3DPreFmul: b = pop(); a = pop(); push(PreB(PreF(a) * PreF(b))); break;
+    case Deko3DPreFneg: a = pop(); push(a ^ 0x80000000u); break;
+    case Deko3DPreFabs: a = pop(); push(a & 0x7FFFFFFFu); break;
+    case Deko3DPreFlt: b = pop(); a = pop(); push(PreF(a) < PreF(b)); break;
+    case Deko3DPreFle: b = pop(); a = pop(); push(PreF(a) <= PreF(b)); break;
+    case Deko3DPreFgt: b = pop(); a = pop(); push(PreF(a) > PreF(b)); break;
+    case Deko3DPreFge: b = pop(); a = pop(); push(PreF(a) >= PreF(b)); break;
+    case Deko3DPreFeq: b = pop(); a = pop(); push(PreF(a) == PreF(b)); break;
+    case Deko3DPreFne: b = pop(); a = pop(); push(PreF(a) != PreF(b)); break;
+    case Deko3DPreF2u: push(PreF2u(pop())); break;
+    case Deko3DPreF2i: push(PreF2i(pop())); break;
+    case Deko3DPreU2f: push(PreB(float(pop()))); break;
+    case Deko3DPreI2f: push(PreB(float(int32_t(pop())))); break;
+    case Deko3DPreB2f: push(pop() ? 0x3F800000u : 0u); break;
+    case Deko3DPreFloor: push(PreB(std::floor(PreF(pop())))); break;
+    case Deko3DPreCeil: push(PreB(std::ceil(PreF(pop())))); break;
+    case Deko3DPreTrunc: push(PreB(std::trunc(PreF(pop())))); break;
+    case Deko3DPreIadd: b = pop(); a = pop(); push(a + b); break;
+    case Deko3DPreIsub: b = pop(); a = pop(); push(a - b); break;
+    case Deko3DPreImul: b = pop(); a = pop(); push(a * b); break;
+    case Deko3DPreIand: b = pop(); a = pop(); push(a & b); break;
+    case Deko3DPreIor: b = pop(); a = pop(); push(a | b); break;
+    case Deko3DPreIxor: b = pop(); a = pop(); push(a ^ b); break;
+    case Deko3DPreInot: push(~pop()); break;
+    case Deko3DPreIshl: b = pop(); a = pop(); push(b < 32 ? a << b : 0u); break;
+    case Deko3DPreUshr: b = pop(); a = pop(); push(b < 32 ? a >> b : 0u); break;
+    case Deko3DPreSshr: b = pop(); a = pop(); push(u32(int32_t(a) >> (b < 32 ? b : 31u))); break;
+    case Deko3DPreIeq: b = pop(); a = pop(); push(a == b); break;
+    case Deko3DPreIne: b = pop(); a = pop(); push(a != b); break;
+    case Deko3DPreUlt: b = pop(); a = pop(); push(a < b); break;
+    case Deko3DPreUle: b = pop(); a = pop(); push(a <= b); break;
+    case Deko3DPreUgt: b = pop(); a = pop(); push(a > b); break;
+    case Deko3DPreUge: b = pop(); a = pop(); push(a >= b); break;
+    case Deko3DPreSlt: b = pop(); a = pop(); push(int32_t(a) < int32_t(b)); break;
+    case Deko3DPreSle: b = pop(); a = pop(); push(int32_t(a) <= int32_t(b)); break;
+    case Deko3DPreSgt: b = pop(); a = pop(); push(int32_t(a) > int32_t(b)); break;
+    case Deko3DPreSge: b = pop(); a = pop(); push(int32_t(a) >= int32_t(b)); break;
+    case Deko3DPreBand: b = pop(); a = pop(); push(u32(a && b)); break;
+    case Deko3DPreBor: b = pop(); a = pop(); push(u32(a || b)); break;
+    case Deko3DPreBnot: push(u32(!pop())); break;
+    case Deko3DPreSel: b = pop(); a = pop(); c = pop(); push(c ? a : b); break;
+    // ssasr-nx (2026-12-01, the second set): the GPU's MUFU.RCP (plume's model of it, checked at start) and FMNMX
+    case Deko3DPreFrcp: push(plume::Deko3DGpuRcp(PreFtz(pop()))); break;
+    case Deko3DPreFmin: b = pop(); a = pop(); push(PreMinMaxCounted(a, b, false)); break;
+    case Deko3DPreFmax: b = pop(); a = pop(); push(PreMinMaxCounted(a, b, true)); break;
+    default: ok = false; break;
+    }
+  }
+  finish();
+  if (mode != FE_TONEAREST)
+    std::fesetround(mode);
+  count = std::min<u32>(u32(slot + 1), max_slots);
+  return ok;
+}
+#endif
+
 [[gnu::noclone]] void PushFloatConstants(plume::RenderCommandList *cmd, const FloatConstants &constants, const u32 used[8],
                         ConstantUpload &last, const ShaderCacheEntry *entry, uint64_t ubo, const GroupSummary &summary) {
   ::renut::gpu::census::Scope census_scope(::renut::gpu::census::kPushConstants);  // blur-nx (2026-11-17)
@@ -5550,6 +5801,7 @@ inline u32 last_dim(const SharedConstants &sc, u32 r) {
   for (u32 r = 0; r < 32; ++r)
     SetSlotDefaults(g_draw_sc, r);
   g_draw_sc.flt_max = std::numeric_limits<float>::max();
+  g_draw_sc.pad_1512[1] = -std::numeric_limits<float>::max();  // ssasr-nx (2026-12-01): kNegFltMax
   g_draw_sc_track = {};
   g_draw_sc_track.ready = true;
   g_sc_dirty = kAllSharedLines;
@@ -5620,6 +5872,10 @@ void VerifyDrawShared(SharedConstants &sc, u32 texture_mask, u32 fetch_mask, u32
   if (sc.flt_max != std::numeric_limits<float>::max()) {
     ++wrong;
     sc.flt_max = std::numeric_limits<float>::max();
+  }
+  if (sc.pad_1512[1] != -std::numeric_limits<float>::max()) {  // ssasr-nx (2026-12-01): kNegFltMax
+    ++wrong;
+    sc.pad_1512[1] = -std::numeric_limits<float>::max();
   }
   if (wrong) {
     g_sc_dirty = kAllSharedLines;  // put right: pushed whole
@@ -8445,7 +8701,8 @@ constexpr u32 kSpecLines =
     SharedLinesOf(offsetof(SharedConstants, user_clip_planes), sizeof(SharedConstants::user_clip_planes)) |
     SharedLinesOf(offsetof(SharedConstants, tessellation), sizeof(SharedConstants::tessellation)) |
     SharedLinesOf(offsetof(SharedConstants, bound_fetch), sizeof(SharedConstants::bound_fetch)) |
-    SharedLinesOf(offsetof(SharedConstants, pixel_origin), sizeof(SharedConstants::pixel_origin));  // ssasr-nx
+    SharedLinesOf(offsetof(SharedConstants, pixel_origin), sizeof(SharedConstants::pixel_origin)) |  // ssasr-nx
+    SharedLinesOf(offsetof(SharedConstants, pad_1352), sizeof(SharedConstants::pad_1352));  // ssasr-nx (2026-12-01)
 // When one of those lines was written, the words the answers read are compared, masked to the bits they read
 // (SpecInputsSame): the lines also hold what changes at most draws and the answers do not read (the fetch slots' copy
 // offsets, vertex_fetch_bytes, the texture words' slot numbers). Read, of fetch constant r of either shader:
@@ -8470,6 +8727,7 @@ struct SpecKeep {
   u32 fetches = 0, memory_fetches = 0;
   u32 scalars[kSpecScalars] = {};
   u32 tex0[32] = {}, tex1[32] = {}, tex2[32] = {}, sampler[32] = {}, slots[32] = {};
+  uint64_t dims_epoch = 0;  // ssasr-nx (2026-12-01): Video::TextureSlotDimsEpochLocked when made
 };
 SpecKeep g_spec_keep;
 uint64_t g_spec_kept = 0, g_spec_by_words = 0, g_spec_made = 0, g_spec_verify_differ = 0;
@@ -8500,6 +8758,52 @@ void ForgetSpecKeepLocked() { g_spec_keep.valid = false; }
   }
   SpecScalarsOf(sc, k.scalars);
 }
+// ssasr-nx (2026-12-01, ssasr_gpu_texel_step_size / _rcp): bit r of out[0] (2D) / out[1] (3D): fetch constant r's word
+// of that dimension names a slot whose texel step size at the word's scale code is certain
+// (plume::Deko3DTexelStepSize, the slot's size as the texture size buffer has it) and at most 16384 (the GPU's
+// reciprocal table). Memoised by size, code and heights (the proof tries 17 reciprocals for each of two sizes).
+struct TexelStepMemo {
+  uint64_t key = ~0ull;
+  u32 heights = 0;
+  bool known = false;
+};
+TexelStepMemo g_texel_step_memo[256];
+bool TexelStepKnown(u32 slot, u32 code, u32 heights) {
+#if defined(PLUME_DEKO3D)
+  const u32 *dims = Video::TextureSlotDimsLocked(slot);
+  if (!dims[0] || !dims[1] || dims[0] > 16384 || dims[1] > 16384)
+    return false;
+  if ((code & 7u) == 0)
+    return true;
+  const uint64_t key = uint64_t(dims[0]) | uint64_t(dims[1]) << 20 | uint64_t(code & 7u) << 40;
+  TexelStepMemo &m = g_texel_step_memo[(key * 0x9E3779B97F4A7C15ull) >> 56];
+  if (m.key == key && m.heights == heights)
+    return m.known;
+  u32 n[2];
+  m.known = plume::Deko3DTexelStepSize(dims[0], dims[1], code, heights, n) && n[0] <= 16384 && n[1] <= 16384;
+  m.key = key;
+  m.heights = heights;
+  return m.known;
+#else
+  (void)slot;
+  (void)code;
+  (void)heights;
+  return false;
+#endif
+}
+void SsasrTexelStepWords(const SharedConstants &sc, u32 ps_fetches, u32 out[2]) {
+  u32 heights;
+  std::memcpy(&heights, &sc.pad_1352[1], 4);  // the internal heights word (InternalHeightsWord)
+  out[0] = out[1] = 0;
+  for (u32 bits = ps_fetches & 0xFFFFu; bits; bits &= bits - 1) {
+    const u32 r = u32(std::countr_zero(bits));
+    for (u32 d = 0; d < 2; ++d) {
+      const u32 word = sc.texture_indices[d][r];
+      if (TexelStepKnown(word & 0xFFFFFu, (word >> 26) & 7u, heights))
+        out[d] |= 1u << r;
+    }
+  }
+}
 [[gnu::noinline]] bool SpecInputsSame(const SpecKeep &k, const SharedConstants &sc) {
   u32 d = 0;
   for (u32 bits = k.fetches; bits; bits &= bits - 1) {
@@ -8522,6 +8826,14 @@ void ForgetSpecKeepLocked() { g_spec_keep.valid = false; }
     u32 bound[16] = {}, types_hi[12] = {};
     BoundSpecWords(sc, k.ab, bound, types_hi);
     if (!SameBytes<sizeof(bound)>(bound, k.fetch.bound) || !SameBytes<sizeof(types_hi)>(types_hi, k.fetch.types_hi))
+      return false;
+  }
+  // ssasr-nx (2026-12-01, ssasr_gpu_texel_step_size / _rcp): the step words read the 2D words' slots (not compared
+  // above) and the heights: made again and compared with the kept ones.
+  if (d == 0 && (k.words.w[35] & 12u) && k.ps_entry) {
+    u32 known[2];
+    SsasrTexelStepWords(sc, k.ps_entry->textureFetchMask, known);
+    if (known[0] != (k.words.w[35] >> 16) || known[1] != ((k.words.w[7] >> 11) & 0xFFFFu))
       return false;
   }
   return d == 0;
@@ -8617,6 +8929,103 @@ REXCVAR_DEFINE_BOOL(ssasr_gpu_base_index_spec, true, "SSASR/GPU",
                     "deko3d renderer: the host vertex index's offset known 0 in the vertex shader (constant 1377 bit 0; "
                     "same vertices, A/B 314). false: read at run time")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// ssasr-nx (2026-12-01, the Sunshine Tour shader work; the user: "do 1 and 4 ... also come up with 3 other exact ones to
+// do with translator overhead"): five more of Renut's run-time reads as the draw's constants, each exact, each its own
+// switch and A/B (330-334; 335 all five).
+// - 330 ssasr_gpu_stack_layers_spec: a stacked texture's layer count (the 2D array's layers, Video::TextureSlotDimsLocked
+//   of its 3D word's slot), a power of two up to 64, for fetch constants 8-15 (the race's stacked shadow texture is 12):
+//   constant 1400, 3 bits a fetch constant (log2 + 1; 0 read at run time). The layer arithmetic (layers times the
+//   coordinate, floors, the wrap's division, the clamp to layers - 1) then folds: with a power of two every product and
+//   quotient of it is exact, so the GPU's own (FMUL, MUFU.RCP of a power of two) give what the compiler's folding does.
+//   Pass layers.
+// - 331 ssasr_gpu_flt_max_neg: the Xenos clamps' lower bound -FLT_MAX read from the shared block (pad_1512[1], every draw)
+//   instead of negated in the shader: a register held across the shader and an instruction. Constant 1403. Pass fltneg.
+// - 332 ssasr_gpu_texel_step_size: a fetch's texel step at a scaled texture's size (Renut's
+//   uvec2(roundEven(vec2(size) / factor)): conversions both ways, a reciprocal, the code's select) from the texture size
+//   buffer's entry 64 + k, which plume computes per draw (plume::Deko3DTexelStepSize) where this draw's spec word says
+//   it is certain: constant 1401 (2D words) / 1402 (3D words), bit r for fetch constant r (SsasrTexelStepWords), and
+//   1404 = 1. Pass scaledsize.
+// - 333 ssasr_gpu_texel_step_rcp: the texel step's K / size as K times the GPU's own reciprocal of the size (the table
+//   the GPU made at start, backend/video.cpp RequestRcpTableLocked), where 1401 / 1402 say the size is certain:
+//   constant 1405 = 1. Pass rcptab.
+// - 334 ssasr_gpu_preshader: the pixel shader's uniform-only arithmetic that a CPU makes bit for bit (adds, compares,
+//   conversions, floors: no products that the GPU may fuse, no reciprocals) made once a draw: constant 1406 = 1.
+REXCVAR_DEFINE_BOOL(ssasr_gpu_stack_layers_spec, true, "SSASR/GPU",
+                    "deko3d renderer: a stacked texture's layer count (a power of two) as its pixel shader's constant "
+                    "(1400; same pixels, A/B 330). false: read at run time")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_gpu_flt_max_neg, true, "SSASR/GPU",
+                    "deko3d renderer: the Xenos clamps' -FLT_MAX read from the shared constants, not negated in the "
+                    "shader (constant 1403; same pixels, A/B 331). false: negated as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_gpu_texel_step_size, true, "SSASR/GPU",
+                    "deko3d renderer: a fetch's texel step size at a scaled texture's size made on the CPU where it is "
+                    "certain (constants 1401, 1402, 1404; same pixels, A/B 332). false: made in the shader")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_gpu_texel_step_rcp, true, "SSASR/GPU",
+                    "deko3d renderer: a fetch's texel step divided as the GPU's own reciprocal of the size (a table the "
+                    "GPU makes at start; constant 1405; same pixels, A/B 333). false: divided in the shader")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_gpu_preshader, true, "SSASR/GPU",
+                    "deko3d renderer: a pixel shader's exact uniform-only arithmetic made once a draw on the CPU "
+                    "(constant 1406; same pixels, A/B 334). false: made at every pixel")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+[[gnu::always_inline]] inline bool SsasrSunOn(bool cvar, int ab) {
+  return cvar && banjo::renut_gpu::g_ab_off_plain != ab && banjo::renut_gpu::g_ab_off_plain != 335;
+}
+[[gnu::always_inline]] inline bool SsasrStackLayersOn() {
+  static const bool on = REXCVAR_GET(ssasr_gpu_stack_layers_spec);
+  return SsasrSunOn(on, 330);
+}
+[[gnu::always_inline]] inline bool SsasrFltNegOn() {
+  static const bool on = REXCVAR_GET(ssasr_gpu_flt_max_neg);
+  return SsasrSunOn(on, 331);
+}
+[[gnu::always_inline]] inline bool SsasrTexelStepSizeOn() {
+  static const bool on = REXCVAR_GET(ssasr_gpu_texel_step_size);
+  return SsasrSunOn(on, 332);
+}
+[[gnu::always_inline]] inline bool SsasrTexelStepRcpOn() {
+  static const bool on = REXCVAR_GET(ssasr_gpu_texel_step_rcp);
+#if defined(PLUME_DEKO3D)
+  return SsasrSunOn(on, 333) && plume::Deko3DRcpTableCount() >= 16384;
+#else
+  return false && on;
+#endif
+}
+// ssasr-nx (2026-12-01; the user: "Add the census"): how often the Xenos clamps of reciprocals change a value (off):
+// constant 1409 = 1 in every pixel shader (tools/deko3d_glsl_opt.py pass clampcensus: a pixel where one did painted
+// cyan) and the preshader's own count of its FLT_MAX clamps that did (PushPreshaderLocked; every 10 s).
+REXCVAR_DEFINE_BOOL(ssasr_diag_clamp_census, false, "SSASR/GPU",
+                    "Diagnostic: where the Xenos FLT_MAX clamps of reciprocals change a value: such pixels painted cyan "
+                    "(constant 1409) and the preshader's clamps counted (a [ssasr] line every 10 s)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool SsasrClampCensusOn() { return REXCVAR_GET(ssasr_diag_clamp_census); }
+// The check of the five (off): constant 1407 = 1 in every pixel shader: where an item is on, both values made, the
+// shader's used and the pixel painted magenta when any bit differs (tools/deko3d_glsl_opt.py _sun_sel). For a test run.
+REXCVAR_DEFINE_BOOL(ssasr_gpu_sun_verify, false, "SSASR/GPU",
+                    "Diagnostic: the Sunshine Tour shader items (A/B 330-334) checked on the GPU: a pixel where an "
+                    "item's value differs from the shader's own is painted magenta (constant 1407)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// ssasr-nx (2026-12-01, the second set; A/B 336): the preshader's reciprocals and min / max against constants (pass
+// preshader's prx=, constant 1408), once the GPU's reciprocal model is in and checked (plume::Deko3DRcpModelReady).
+REXCVAR_DEFINE_BOOL(ssasr_gpu_preshader_rcp, true, "SSASR/GPU",
+                    "deko3d renderer: a pixel shader's uniform reciprocals and min / max against constants made once a "
+                    "draw on the CPU, from the GPU's own reciprocals (constant 1408; same pixels, A/B 336)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool SsasrPreshaderRcpOn() {
+  static const bool on = REXCVAR_GET(ssasr_gpu_preshader_rcp);
+#if defined(PLUME_DEKO3D)
+  return on && banjo::renut_gpu::g_ab_off_plain != 336 && banjo::renut_gpu::g_ab_off_plain != 341 &&
+         plume::Deko3DRcpModelReady();
+#else
+  return false && on;
+#endif
+}
+bool SsasrPreshaderOn() {
+  static const bool on = REXCVAR_GET(ssasr_gpu_preshader);
+  return SsasrSunOn(on, 334);
+}
 [[gnu::always_inline]] inline SasrtSpecWords SasrtSpecWordsOf(const SharedConstants &sc, const ShaderCacheEntry *vs_entry,
                                                               const ShaderCacheEntry *ps_entry,
                                                               const FloatConstants *vsc = nullptr,
@@ -8779,6 +9188,40 @@ REXCVAR_DEFINE_BOOL(ssasr_gpu_base_index_spec, true, "SSASR/GPU",
   if (vs_entry && base_on && banjo::renut_gpu::g_ab_off_plain != 314 && banjo::renut_gpu::g_ab_off_plain != 316 &&
       sc.tessellation[3] == 0)
     s.w[35] |= 1u;
+#if defined(PLUME_DEKO3D)
+  // ssasr-nx (2026-12-01, the Sunshine Tour shader work; A/B 330-334): [34] bits 8-31 (1400), [35] bits 1-4 (1403-1406)
+  // and 16-31 (1401), [7] bits 11-26 (1402).
+  if (ps_entry && (ps_entry->textureFetchMask & 0xFF00u) && SsasrStackLayersOn()) {
+    for (u32 bits = ps_entry->textureFetchMask & 0xFF00u; bits; bits &= bits - 1) {
+      const u32 r = u32(std::countr_zero(bits));
+      const u32 word = sc.texture_indices[1][r];
+      if (word == kNullTexture3DSlot || !(word >> 31))
+        continue;  // not a stacked texture
+      const u32 layers = Video::TextureSlotDimsLocked(word & 0xFFFFFu)[2];
+      if (layers && layers <= 64 && !(layers & (layers - 1)))
+        s.w[34] |= (u32(std::countr_zero(layers)) + 1u) << (8 + 3 * (r - 8));
+    }
+  }
+  if ((ps_entry || vs_entry) && SsasrFltNegOn())
+    s.w[35] |= 2u;
+  const bool step_size = ps_entry && SsasrTexelStepSizeOn(), step_rcp = ps_entry && SsasrTexelStepRcpOn();
+  if (step_size || step_rcp) {
+    u32 known[2];
+    SsasrTexelStepWords(sc, ps_entry->textureFetchMask, known);
+    s.w[35] |= known[0] << 16 | (step_size ? 4u : 0u) | (step_rcp ? 8u : 0u);
+    s.w[7] |= known[1] << 11;
+  }
+  if (ps_entry && SsasrPreshaderOn())
+    s.w[35] |= 16u;
+  if (ps_entry && SsasrPreshaderRcpOn())
+    s.w[35] |= 64u;  // 1408 (the second set)
+  static const bool sun_verify = REXCVAR_GET(ssasr_gpu_sun_verify);
+  if (ps_entry && sun_verify)
+    s.w[35] |= 32u;  // 1407
+  static const bool clamp_census = REXCVAR_GET(ssasr_diag_clamp_census);
+  if (ps_entry && clamp_census)
+    s.w[35] |= 128u;  // 1409
+#endif
   return s;
 }
 
@@ -12767,7 +13210,8 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
   const bool sk_bound = DrawSummaryOf(*vs).bound_fetches;
   bool sk_hit = sk_cacheable && sk.valid && sk.bound_fetches == sk_bound &&
                 sk.vs_entry == vs->entry && sk.ps_entry == ps_entry && sk.per_instance == geometry.per_instance &&
-                sk.ab == ab_off && sk.color_count == targets.color_count;
+                sk.ab == ab_off && sk.color_count == targets.color_count &&
+                sk.dims_epoch == Video::TextureSlotDimsEpochLocked();  // ssasr-nx (2026-12-01): the slots' sizes
   for (u32 i = 0; i < sk_colors && sk_hit; ++i)
     sk_hit = sk.color_info[i] == (targets.colors[i] ? targets.colors[i]->color_info_word : 0u);
   bool sk_by_words = false;
@@ -12799,6 +13243,7 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
     sk.plain = SasrtPlainFetchMask(sc, ps_entry, vs->entry);  // sasrt-nx (2026-11-08); vivapinata-nx: vs
     sk.clip = SasrtClipBit(sc);  // sasrt-nx (2026-11-08, sasrt_gpu_clip_spec)
     sk.words = SasrtSpecWordsOf(sc, vs->entry, ps_entry, &vs_constants, &targets);  // sasrt-nx (third round)
+    sk.dims_epoch = Video::TextureSlotDimsEpochLocked();  // ssasr-nx (2026-12-01)
     sk.valid = sk_cacheable;
     sk.bound_fetches = sk_bound;
     sk.vs_entry = vs->entry;
@@ -12999,6 +13444,12 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
     }
     g_bound.pipeline = pipeline;
   }
+#if defined(PLUME_DEKO3D)
+  // ssasr-nx (2026-12-01, ssasr_gpu_preshader): constant 1406's registers, before the draw (pushed in command order).
+  if (ps && (spec_words.w[35] & 80u))
+    PushPreshaderLocked(cmd, *ps, ps_constants, sc, g_pushed_buffers.address + kPushedFloatStride,
+                        spec_words.w[35] & 16u, spec_words.w[35] & 64u);
+#endif
   // rr6-nx (2026-11-03, rr6_depth_bias). sasrt-nx (2026-11-20, sasrt_rt3_depth_bias_fields; the third render-thread
   // round's #31): not called when the bias set is still bound and none of the packets it reads changed since the draw
   // before in the chain (its mode control in the view packets, its words in the point packet, kFieldMisc, the depth
@@ -14362,6 +14813,7 @@ bool TileTwinPrepareLocked(const GuestDevice &device, const DrawCall &call, cons
   // The lower tile's values in the tail.
   float tail[10] = {};
   tail[0] = float(sb.top);
+  tail[1] = -std::numeric_limits<float>::max();  // ssasr-nx (2026-12-01): kNegFltMax, not the twins'
   const bool nan_flush = banjo::renut_gpu::ConstNanFlushOn();
   const u8 *alt = psb.Register(reg);
   for (u32 k = 0; k < 4; ++k) {
@@ -15145,6 +15597,7 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
     else
       std::memset(&sc, 0, sizeof(sc));
     sc.flt_max = std::numeric_limits<float>::max();  // banjo-nx: 0x7F7FFFFF, the clamps' bound (shader_common.h)
+    sc.pad_1512[1] = -std::numeric_limits<float>::max();  // ssasr-nx (2026-12-01): kNegFltMax
   } else if (g_draw_sc_track.skin) {
     SetShared(sc, sc.pad_1352[0], 0.0f);  // the last draw's skin mode
     g_draw_sc_track.skin = false;
@@ -15546,7 +15999,7 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
   struct TwinTailReset {
     SharedConstants *sc = nullptr;
     ~TwinTailReset() {
-      static constexpr float kZero10[10] = {};
+      static constexpr float kZero10[10] = {0.0f, -std::numeric_limits<float>::max()};  // ssasr-nx: [1] kNegFltMax
       if (sc)
         SetShared(*sc, sc->pad_1512, kZero10);
     }
@@ -15767,7 +16220,11 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
   }
   key.reserved = (key.reserved & ~8u) | SasrtClipBit(sc);  // sasrt-nx (2026-11-08, sasrt_gpu_clip_spec)
   {  // sasrt-nx (2026-11-08, the third round: SasrtSpecWordsOf)
-    const SasrtSpecWords words = SasrtSpecWordsOf(sc, vs->entry, ps_entry, &vs_constants, &targets);
+    SasrtSpecWords words = SasrtSpecWordsOf(sc, vs->entry, ps_entry, &vs_constants, &targets);
+#if defined(PLUME_DEKO3D)
+    if (!pushed)
+      words.w[35] &= ~80u;  // ssasr-nx (2026-12-01): the preshader's registers are pushed only (PushPreshaderLocked)
+#endif
     std::memcpy(key.sasrt_words, words.w, sizeof(words.w));
   }
   if (reuse_on) {
@@ -15969,6 +16426,13 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
     if (IsVulkan())
       g_bound.blend_constant_set = false;
   }
+#if defined(PLUME_DEKO3D)
+  // ssasr-nx (2026-12-01, ssasr_gpu_preshader): constant 1406's registers, before the draw (pushed in command order),
+  // here where the pixel shader's host object exists (made by the pipeline's lookup above on a first draw).
+  if (pushed && ps && (key.sasrt_words[35] & 80u))
+    PushPreshaderLocked(cmd, *ps, ps_constants, sc, g_pushed_buffers.address + kPushedFloatStride,
+                        key.sasrt_words[35] & 16u, key.sasrt_words[35] & 64u);
+#endif
   SetDrawDepthBias(cmd, dev);  // rr6-nx (2026-11-03, rr6_depth_bias)
   float blend_constant[4];
   if (DrawBlendConstant(dev, key, blend_constant) &&
@@ -16144,7 +16608,8 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
     if (targets.colors[0]->handed && SmaaAfterPs(ps->hash))
       DepthHandOverBeforeBindLocked(targets.colors[0], nullptr, 0);
     const bool smaa = SmaaAfterPs(ps->hash) && SmaaRunLocked(targets.colors[0]);
-    const bool scaled = UiScaleAfterCompositeLocked(targets.colors[0]);
+    // ssasr-nx (2026-12-01, banjo_renut_smaa_also_after_ps): a menu's composite is SMAA's alone (not gameplay: no upscale).
+    const bool scaled = !DrawSummaryOf(*ps).smaa_only && UiScaleAfterCompositeLocked(targets.colors[0]);
     if (smaa || scaled) {
       g_bound.framebuffer = nullptr;
       g_bound.pipeline = nullptr;
@@ -18477,6 +18942,8 @@ void ClearStateLocked(const u8 *device_state, u32 flags, const ClearRect *rect,
   ClearTargetsLocked(targets, viewport, flags, rect, color, depth, stencil);
 }
 
+void CascadeBeforeClearLocked(HostSurface *s, u32 flags, bool whole);  // ssasr-nx (2026-12-01): below
+bool CascadeIsSourceLocked(const HostSurface *s);
 void ClearTargetsLocked(const u32 *target_words, const float *viewport, u32 flags, const ClearRect *rect,
                         const float color[4], float depth, u32 stencil) {
   auto &s = State();
@@ -18541,6 +19008,11 @@ void ClearTargetsLocked(const u32 *target_words, const float *viewport, u32 flag
     if (flags & 0x20u)
       ++(stencil == 0 ? c.stencil_clears_0 : c.stencil_clears_other);
   }
+  if (CascadeIsSourceLocked(targets.depth)) [[unlikely]]  // ssasr-nx (2026-12-01, ssasr_cascade_layers)
+    CascadeBeforeClearLocked(targets.depth, flags,
+                             clear_rect.left <= 0 && clear_rect.top <= 0 &&
+                                 clear_rect.right >= int32_t(targets.depth->width) &&
+                                 clear_rect.bottom >= int32_t(targets.depth->height));
   // ssasr-nx (2026-12-01, ssasr_ui_depth_partial): all of the UI depth target's depth cleared: nothing left to fill.
   if (g_uip.active && targets.depth == g_uip.ui && (flags & 0x10u) && clear_rect.left <= 0 && clear_rect.top <= 0 &&
       clear_rect.right >= int32_t(targets.depth->width) && clear_rect.bottom >= int32_t(targets.depth->height)) {
@@ -18552,6 +19024,410 @@ void ClearTargetsLocked(const u32 *target_words, const float *viewport, u32 flag
 
 // banjo-nx (2026-10-19, banjo_renut_depth_words_lazy): a destination's first resolves write the words either way.
 constexpr uint32_t kDepthWordsProbe = 300;
+
+// ---------------------------------------------------------------------------
+// ssasr-nx (2026-12-01, ssasr_cascade_layers; A/B 304): the shadow cascades drawn straight into the layers of the array
+// the scene samples
+// ---------------------------------------------------------------------------
+// Sonic & SEGA All-Stars Racing draws three shadow cascades a frame into one depth target (1024x1024, D32F_S8 here) and
+// resolves each into a slice of a stacked texture (1024x1024x4, R32F here), which the scene samples as an array. Each
+// resolve was a full-screen draw (0.80 ms a frame) behind a drain (0.41 ms). Now the texture also gets an array image in
+// the target's format with a 2D alias of each layer (plume::Deko3DLayerAlias); once the slices have been seen coming in
+// turn (0, 1, 2, 0, ...), each whole depth clear of the target that starts a cascade gives the target the alias of the
+// layer the next resolve goes to (SwapDepthImageLocked), the draws land in that layer, and the resolve is not drawn. After
+// a round the texture is sampled through a depth view of the array (deko3d samples depth as its red channel: the float the
+// resolve wrote). The slices no cascade writes (slice 3 here) are copied into their layers once (UiDepthCopyLocked).
+// The console's diagnostic (ssasr_diag_cascade_layers) showed the target's stencil never reaching the picture (function
+// ALWAYS, writes of 0 only), the slices always in turn and the texture never sampled while a cascade is under way. Not
+// exact where the never-written slice holds what a depth target cannot (a float outside 0..1; the user's call, 2026-12-01).
+// Anything else (another source, a slice out of turn, words wanted, the A/B's off half) ends it: the layers the texture
+// takes from the array are drawn into its own image (the float resolve from each layer), and the slices are learnt again.
+REXCVAR_DEFINE_BOOL(ssasr_cascade_layers, true, "SSASR/GPU",
+                    "deko3d renderer: the shadow cascades drawn straight into the layers of an array the scene samples, "
+                    "their resolves not drawn (A/B 304). false: each cascade resolved into its slice")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool SsasrCascadeLayersOn() {
+  static const bool on = REXCVAR_GET(ssasr_cascade_layers) && IsDeko3D();
+  return on && banjo::renut_gpu::g_ab_off_plain != 304;
+}
+struct CascadeLayers {
+  HostTexture *dest = nullptr;
+  HostSurface *src = nullptr;
+  int learn_last = -1;     // the last slice resolved the normal way while learning
+  uint32_t learn_rounds = 0, round_len = 0;
+  bool engaged = false;    // slices seen in turn: rounds may go into the array
+  bool round_active = false;  // a round under way in the array
+  uint32_t expected = 0;   // the slice the next resolve should be
+  uint32_t done = 0;       // the layers this round wrote
+  bool use = false;        // the texture sampled through the array
+  bool others_copied = false;  // the slices no cascade writes copied into their layers
+  DepthImage array;        // the array (its texture, layout and sampling views)
+  std::vector<DepthImage> pool;  // the layers' aliases, and the target's own image while it holds an alias
+  std::vector<const plume::RenderTexture *> alias;  // the alias of each layer (wherever it is held)
+  uint64_t blocked = 0;  // the texture, target and size no array could be made for (CascadeKey): not tried again
+  uint64_t rounds = 0, aborts = 0, copies = 0, materialised = 0;
+} g_cl;
+
+void CascadeReport() {
+  static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  if (const auto now = std::chrono::steady_clock::now(); now >= next) {
+    next = now + std::chrono::seconds(10);
+    const CascadeLayers &c = g_cl;
+    RGPU_INFO("[renut] cascades in layers (ssasr_cascade_layers, so far): {} rounds drawn into the array ({} slices a "
+              "round), {} ended (their layers drawn back {} times), {} other slices copied; now {}", c.rounds,
+              c.round_len, c.aborts, c.materialised, c.copies,
+              c.use ? "sampled from the array" : c.engaged ? "learnt, a round to start" : "learning");
+  }
+}
+
+uint64_t CascadeKey(const HostTexture *d, const HostSurface *s) {
+  return d && s ? (uint64_t(d->guest_va) << 32 | s->guest_va) ^ (uint64_t(s->scale.Size(s->width)) << 12) ^
+                      s->scale.Size(s->height)
+                : 0;
+}
+
+// The pool entry holding the alias of 'layer', or -1.
+int CascadePoolIndex(uint32_t layer) {
+  CascadeLayers &c = g_cl;
+  if (layer >= c.alias.size())
+    return -1;
+  for (size_t i = 0; i < c.pool.size(); ++i)
+    if (c.pool[i].texture.get() == c.alias[layer])
+      return int(i);
+  return -1;
+}
+
+// The array and its aliases, for the target and texture in g_cl.
+bool CascadeEnsureLocked() {
+  CascadeLayers &c = g_cl;
+  if (c.array.texture)
+    return true;
+#if defined(PLUME_DEKO3D)
+  HostSurface *s = c.src;
+  HostTexture *d = c.dest;
+  if (!s || !d || !s->texture)
+    return false;
+  const uint32_t w = s->scale.Size(s->width), h = s->scale.Size(s->height);
+  plume::RenderTextureDesc desc =
+      plume::RenderTextureDesc::DepthTarget(w, h, s->format, plume::RenderMultisampling(plume::RenderSampleCount::COUNT_1));
+  desc.arraySize = d->depth;
+  c.array.texture = Video::Device()->createTexture(desc);
+  if (!TextureCreated(c.array.texture.get())) {
+    c.array.texture.reset();
+    return false;
+  }
+  c.array.texture->setName("ssasr cascade layers");
+  c.array.layout = plume::RenderTextureLayout::UNKNOWN;
+  c.array.generation = NewImageGenerationLocked();
+  c.array.host_width = w;
+  c.array.host_height = h;
+  c.array.format = s->format;
+  c.array.samples = s->samples;
+  c.array.format_word = s->format_word;
+  c.pool.clear();
+  c.alias.clear();
+  for (uint32_t k = 0; k < d->depth; ++k) {
+    std::unique_ptr<plume::RenderTexture> a = plume::Deko3DLayerAlias(c.array.texture.get(), k);
+    if (!a) {
+      static u32 logged = 0;
+      if (LogLimited(logged, 2))
+        RGPU_WARN("[renut] cascades in layers: no alias of layer {} of a {}x{}x{} array (format {}): off; deko3d: {}",
+                  k, w, h, d->depth, int(s->format), plume::Deko3DLayerLayoutProbe(s->format, w, h, d->depth));
+      c.pool.clear();
+      c.alias.clear();
+      Video::RetireLocked(std::move(c.array.texture));
+      return false;
+    }
+    DepthImage image;
+    image.texture = std::move(a);
+    image.layout = plume::RenderTextureLayout::UNKNOWN;
+    image.generation = NewImageGenerationLocked();
+    image.host_width = w;
+    image.host_height = h;
+    image.format = s->format;
+    image.samples = s->samples;
+    image.format_word = s->format_word;
+    c.alias.push_back(image.texture.get());
+    c.pool.push_back(std::move(image));
+  }
+  c.pool.emplace_back();  // the target's own image goes here at its first alias
+  RGPU_INFO("[renut] cascades in layers: a {}x{}x{} array (format {}) for {:08X}, drawn into by {:08X}", w, h, d->depth,
+            int(s->format), d->guest_va, s->guest_va);
+  return true;
+#else
+  return false;
+#endif
+}
+
+// Draws the float resolve of layer 'layer' (its alias, wherever held) into the texture's own slice.
+bool CascadeDrawLayerBackLocked(uint32_t layer) {
+  CascadeLayers &c = g_cl;
+  HostSurface *s = c.src;
+  HostTexture *d = c.dest;
+  if (!s || !d || layer >= c.alias.size())
+    return false;
+  plume::RenderFramebuffer *fb = layer ? DepthSliceFramebufferLocked(*d, layer) : nullptr;
+  if (layer && !fb)
+    return false;
+  const ClearRect src{0, 0, int32_t(s->width), int32_t(s->height)};
+  if (s->texture.get() == c.alias[layer])
+    return ResolveDepth(s, d, src, 0, 0, false, fb);
+  const int i = CascadePoolIndex(layer);
+  if (i < 0)
+    return false;
+  HostSurface image;  // the layer as the target it was drawn by, for ResolveDepth
+  image.width = s->width;
+  image.height = s->height;
+  image.scale = s->scale;
+  image.depth = true;
+  image.format = s->format;
+  image.samples = s->samples;
+  image.format_word = s->format_word;
+  SwapDepthImageLocked(image, c.pool[size_t(i)]);
+  const bool ok = ResolveDepth(&image, d, src, 0, 0, false, fb);
+  SwapDepthImageLocked(image, c.pool[size_t(i)]);
+  return ok;
+}
+
+// Ends the array's use: what the texture takes from it drawn into its own image; the slices learnt again.
+void CascadeEndLocked(bool texture_going) {
+  CascadeLayers &c = g_cl;
+  if (c.engaged || c.use)
+    ++c.aborts;
+  if (!texture_going && c.dest && c.array.texture) {
+    for (uint32_t k = 0; k < c.round_len && k < c.alias.size(); ++k) {
+      if (c.use || ((c.done >> k) & 1u)) {
+        if (CascadeDrawLayerBackLocked(k))
+          ++c.materialised;
+      }
+    }
+  }
+  if (c.use && c.dest) {
+    ++g_texture_epoch;
+    BumpTextureBindings(*c.dest);
+  }
+  c.use = false;
+  c.round_active = false;
+  c.engaged = false;
+  c.done = 0;
+  c.expected = 0;
+  c.learn_last = -1;
+  c.learn_rounds = 0;
+  CascadeReport();
+}
+
+// The array and aliases given back (the target first takes its own image again).
+void CascadeTeardownLocked(bool texture_going) {
+  CascadeLayers &c = g_cl;
+  CascadeEndLocked(texture_going);
+  if (c.src && c.src->texture) {
+    for (DepthImage &image : c.pool) {
+      bool alias = false;
+      for (const plume::RenderTexture *a : c.alias)
+        alias = alias || image.texture.get() == a;
+      if (image.texture && !alias) {
+        // the target holds an alias: its own image back
+        bool holds_alias = false;
+        for (const plume::RenderTexture *a : c.alias)
+          holds_alias = holds_alias || c.src->texture.get() == a;
+        if (holds_alias) {
+          SwapDepthImageLocked(*c.src, image);
+          g_bound.framebuffer = nullptr;  // the target's image changed under a bound framebuffer
+        }
+        break;
+      }
+    }
+  }
+  for (DepthImage &image : c.pool)
+    if (image.texture)
+      RetireDepthImageLocked(image);
+  c.pool.clear();
+  c.alias.clear();
+  if (c.array.texture)
+    RetireDepthImageLocked(c.array);
+  c.others_copied = false;
+  c.dest = nullptr;
+  c.src = nullptr;
+}
+
+// The slices no cascade writes copied from the texture's own image into their layers.
+void CascadeCopyOthersLocked() {
+  CascadeLayers &c = g_cl;
+  HostTexture *d = c.dest;
+  if (c.others_copied || !d || !d->texture)
+    return;
+  c.others_copied = true;
+  for (uint32_t k = c.round_len; k < c.alias.size(); ++k) {
+    const int i = CascadePoolIndex(k);
+    if (i < 0)
+      continue;
+    DepthImage &layer = c.pool[size_t(i)];
+    plume::RenderTextureViewDesc vd = plume::RenderTextureViewDesc::Texture2D(d->host_format);
+    vd.arrayIndex = k;
+    vd.arraySize = 1;
+    vd.mipSlice = 0;
+    vd.mipLevels = 1;
+    std::unique_ptr<plume::RenderTextureView> view = d->texture->createTextureView(vd);
+    const uint32_t slot = view ? Video::AllocateTextureSlotLocked() : kInvalidDescriptor;
+    if (slot == kInvalidDescriptor) {
+      Video::RetireLocked(std::move(view));
+      continue;
+    }
+    Video::SetTextureSlotLocked(slot, d->texture.get(), view.get());
+    std::unique_ptr<plume::RenderFramebuffer> fb =
+        Video::Device()->createFramebuffer(plume::RenderFramebufferDesc(nullptr, 0, layer.texture.get()));
+    TransitionTextureLocked(d, plume::RenderTextureLayout::SHADER_READ);
+    TransitionDepthImageLocked(layer, plume::RenderTextureLayout::DEPTH_WRITE);
+    if (fb && UiDepthCopyLocked(fb.get(), layer.format, slot, layer.host_width, layer.host_height)) {
+      ++c.copies;
+      TransitionDepthImageLocked(layer, plume::RenderTextureLayout::SHADER_READ);
+    }
+    Video::RetireLocked(std::move(fb));
+    Video::FreeTextureSlotLocked(slot);
+    Video::RetireLocked(std::move(view));
+  }
+  g_bound.framebuffer = nullptr;
+  g_bound.pipeline = nullptr;
+  g_bound.layout = false;
+  g_bound.viewport_set = false;
+}
+
+// A whole clear of a target's depth (ClearTargetsLocked, before the clear): the target that draws the cascades takes the
+// alias of the layer the next resolve goes to.
+void CascadeBeforeClearLocked(HostSurface *s, u32 flags, bool whole) {
+  CascadeLayers &c = g_cl;
+  if (!s || s != c.src || !c.engaged || !(flags & 0x10u) || !whole)
+    return;
+  if (!SsasrCascadeLayersOn()) {
+    CascadeEndLocked(false);
+    return;
+  }
+  if (!c.round_active) {
+    if (c.expected != 0)
+      return;  // a round going the normal way
+    c.round_active = true;
+    c.done = 0;
+  }
+  if (!CascadeEnsureLocked()) {  // not for this texture, target and size: not tried again
+    c.blocked = CascadeKey(c.dest, c.src);
+    CascadeEndLocked(false);
+    return;
+  }
+  const uint32_t k = c.expected;
+  if (s->texture.get() == c.alias[k])
+    return;
+  const int i = CascadePoolIndex(k);
+  if (i < 0) {
+    CascadeEndLocked(false);
+    return;
+  }
+  SwapDepthImageLocked(*s, c.pool[size_t(i)]);  // another image now (the framebuffer key goes by its generation)
+  g_bound.framebuffer = nullptr;
+}
+
+// A depth resolve of 's' into slice 'slice' of the stacked texture 'd' (before it is drawn): true when it is in the layer
+// already (not drawn).
+bool CascadeResolveLocked(HostSurface *s, HostTexture *d, uint32_t slice, const ClearRect &src, i32 dest_x, i32 dest_y) {
+  CascadeLayers &c = g_cl;
+  const bool eligible = SsasrCascadeLayersOn() && d && d->stacked && d->depth >= 2 && d->texture && s && s->depth &&
+                        s->texture && s->samples == plume::RenderSampleCount::COUNT_1 && src.x1 == 0 && src.y1 == 0 &&
+                        src.x2 == int32_t(s->width) && src.y2 == int32_t(s->height) && dest_x == 0 && dest_y == 0 &&
+                        d->scale == s->scale && d->alloc_width == s->scale.Size(s->width) &&
+                        d->alloc_height == s->scale.Size(s->height) && d->mip_levels == 1 && !d->extra_levels &&
+                        !d->words_wanted && d->words_probe >= kDepthWordsProbe && slice < d->depth;
+  if (eligible && c.blocked && c.blocked == CascadeKey(d, s))
+    return false;
+  if (c.dest != d || c.src != s) {
+    if (!eligible)
+      return false;
+    if (c.dest || c.src)
+      CascadeTeardownLocked(false);
+    c.dest = d;
+    c.src = s;
+  }
+  if (!eligible) {
+    if (c.engaged || c.use)
+      CascadeEndLocked(false);
+    return false;
+  }
+  if (!c.engaged) {  // learning: the slices in turn from 0, two rounds alike
+    if (slice == 0) {
+      if (c.learn_last >= 1) {
+        const uint32_t n = uint32_t(c.learn_last) + 1;
+        c.learn_rounds = c.round_len == n ? c.learn_rounds + 1 : 1;
+        c.round_len = n;
+        if (c.learn_rounds >= 2) {
+          c.engaged = true;
+          c.expected = 1;  // this round goes on the normal way
+        }
+      }
+      c.learn_last = 0;
+    } else if (c.learn_last >= 0 && int(slice) == c.learn_last + 1) {
+      c.learn_last = int(slice);
+    } else {
+      c.learn_last = -1;
+      c.learn_rounds = 0;
+    }
+    return false;
+  }
+  if (!c.round_active) {  // engaged, the round before the first in the array
+    if (slice == c.expected) {
+      c.expected = (slice + 1) % c.round_len;
+      return false;
+    }
+    CascadeEndLocked(false);
+    return false;
+  }
+  if (slice != c.expected || slice >= c.alias.size() || s->texture.get() != c.alias[slice]) {
+    CascadeEndLocked(false);
+    return false;
+  }
+  // In the layer already: the target's image moves to the read layout (its decompression and the wait), as before the
+  // resolve's draw.
+  TransitionSurfaceLocked(s, plume::RenderTextureLayout::SHADER_READ);
+  c.done |= 1u << slice;
+  c.expected = slice + 1;
+  d->resolve_signature = 0;
+  ++d->resolves;
+  if (c.expected >= c.round_len) {
+    c.round_active = false;
+    c.expected = 0;
+    ++c.rounds;
+    CascadeCopyOthersLocked();
+    if (!c.use) {
+      c.use = true;
+      ++g_texture_epoch;
+      BumpTextureBindings(*d);
+    }
+  }
+  CascadeReport();
+  return true;
+}
+
+// textures.cpp: the slot a bind of 'd' samples, the array's (or UINT32_MAX: its own).
+uint32_t CascadeLayersSlotLocked(HostTexture &d, const plume::RenderComponentMapping &mapping, BindEffects *fx) {
+  CascadeLayers &c = g_cl;
+  if (&d != c.dest || !c.use || !c.array.texture)
+    return UINT32_MAX;
+  const uint32_t slot = DepthImageViewSlotLocked(c.array.texture.get(), c.array.format, c.array.views, mapping);
+  if (slot == kInvalidDescriptor)
+    return UINT32_MAX;
+  // Read only through this view: its layers are written through the aliases, whose move to the read layout at each
+  // cascade's resolve is the barrier; the array itself moves once.
+  TransitionDepthImageLocked(c.array, plume::RenderTextureLayout::SHADER_READ);
+  (void)fx;
+  return slot;
+}
+bool CascadeIsSourceLocked(const HostSurface *s) { return s && s == g_cl.src; }
+// textures.cpp / surfaces.cpp: a texture or a target going.
+void CascadeLayersForgetTextureLocked(const HostTexture &d) {
+  if (&d == g_cl.dest)
+    CascadeTeardownLocked(true);
+}
+void CascadeLayersForgetSurfaceLocked(const HostSurface *s) {
+  if (s == g_cl.src)
+    CascadeTeardownLocked(false);
+}
 
 // renut-ultimate (2026-11-13, sasrt-nx's resolve project R1; logging only, off by default): per depth resolve destination
 // (guest address and size, the first 16), its resolves asked with and without the words, the reads of its words
@@ -18975,7 +19851,10 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
           // layer's framebuffer is the destination's own (slice 0's words), never written here.
           if (CascadeDiagOn()) [[unlikely]]
             CascadeDiagResolve(surface, stacked, dest_slice, false);  // ssasr-nx (2026-12-01, diagnostic)
-          if (SsasrDepthSliceDirectOn() && surface->samples == plume::RenderSampleCount::COUNT_1 &&
+          // ssasr-nx (2026-12-01, ssasr_cascade_layers): drawn into the layer already.
+          if (CascadeResolveLocked(surface, stacked, dest_slice, src, dest_x, dest_y))
+            slice_done = true;
+          if (!slice_done && SsasrDepthSliceDirectOn() && surface->samples == plume::RenderSampleCount::COUNT_1 &&
               State().depth_resolve_float_pipeline[0]) {
             if (plume::RenderFramebuffer *fb = DepthSliceFramebufferLocked(*stacked, dest_slice);
                 fb && ResolveDepth(surface, stacked, src, dest_x, dest_y, false, fb)) {
@@ -19019,6 +19898,8 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
           RGPU_WARN("Depth resolve into {:08X} (level {}, slice {}) not done", dest_texture_va,
                     dest_level, dest_slice);
         }
+      } else if (fit(dest, src) && dest->stacked && CascadeResolveLocked(surface, dest, 0, src, dest_x, dest_y)) {
+        // ssasr-nx (2026-12-01, ssasr_cascade_layers): drawn into layer 0 already.
       } else if (fit(dest, src)) {
         if (SasrtOrderEvery() > 0 && g_sasrt_order.on) [[unlikely]]  // sasrt-nx (2026-11-08, sasrt_gpu_diag_export_order)
           SasrtOrderToken(fmt::format("Z{}x{}f{}[{},{},{},{}]>{}x{}f{}@{},{}", surface->width, surface->height,

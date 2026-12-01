@@ -411,8 +411,21 @@ def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS):
                 spec[1360] = 1
             if sw[34] & 4:  # ssasr-nx (2026-11-30): ssasr_gpu_pixel_origin_spec, constant 1378
                 spec[1378] = 1
-        if vs and sw[35]:  # ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec): constant 1377
-            spec[1377] = sw[35]
+            # ssasr-nx (2026-12-01, the Sunshine Tour shader work; render/pipeline.cpp): the stacked layer counts (1400),
+            # the texel steps' certain sizes (1401 2D, 1402 3D) and the switches 1404-1406
+            if sw[34] >> 8:
+                spec[1400] = sw[34] >> 8
+            if sw[35] >> 16:
+                spec[1401] = sw[35] >> 16
+            if (sw[7] >> 11) & 0xFFFF:
+                spec[1402] = (sw[7] >> 11) & 0xFFFF
+            for b in range(6):  # 1404-1406, 1407 (sun verify), 1408 (preshader second set), 1409 (clamp census)
+                if sw[35] & (4 << b):
+                    spec[1404 + b] = 1
+        if sw[35] & 2:  # ssasr-nx (2026-12-01, ssasr_gpu_flt_max_neg): constant 1403, both stages
+            spec[1403] = 1
+        if vs and sw[35] & 1:  # ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec): constant 1377
+            spec[1377] = 1
         if vs:  # ssasr-nx (2026-11-30, the shader census): bound fetch k's word (1361 + k), types 4-15 (1380 + k)
             for k in range(16):
                 if bound[k]:

@@ -49,6 +49,10 @@ SHIPPED = {
     'sasrt_renut_depth_restore': 'true',
     # SMAA's composite: the game's final composite pixel shader (the test drive's draw log, 2026-11-25).
     'banjo_renut_smaa_after_ps': '"2B45758E20AE9E6D"',
+    # SMAA in the menus too (2026-12-01, for 1.0.1; the user: "make SMAA apply to 3d menu elements"): the menus' composite,
+    # the race's shader with other constants (the menu GPU profile, 2026-12-01). SMAA alone: the menus keep the display's
+    # resolution (the list above also marks the gameplay frames).
+    'banjo_renut_smaa_also_after_ps': '"D6F2FBF7B8B8BD8C"',
     'frame_cap': '"Off"',
     'target_refreshRate': '-1',
     'masseffect_renderer_native': 'false',

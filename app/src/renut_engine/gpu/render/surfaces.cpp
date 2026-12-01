@@ -255,8 +255,10 @@ void RetireTarget(HostSurface &surface) {
   }
   if (surface.handed)  // kameo-nx (2026-11-03): colour targets too (banjo_deko3d_color_handover)
     DepthHandOverBeforeRetireLocked(&surface);  // banjo-nx (2026-10-19, banjo_deko3d_depth_handover)
-  if (surface.depth)
+  if (surface.depth) {
     UiDepthPartialBeforeRetireLocked(&surface);  // ssasr-nx (2026-12-01, ssasr_ui_depth_partial)
+    CascadeLayersForgetSurfaceLocked(&surface);  // ssasr-nx (2026-12-01, ssasr_cascade_layers)
+  }
   FreeDepthViews(surface.handover_views);
   FreeDepthViews(surface.handover_row_views);  // ssasr-nx (2026-11-28, ssasr_handover_pingpong)
   surface.stencil_used = false;
@@ -2003,6 +2005,8 @@ void SwapDepthImageLocked(HostSurface &surface, DepthImage &image) {
   image.samples = surface.samples;
   image.format_word = surface.format_word;
 }
+
+uint64_t NewImageGenerationLocked() { return g_next_generation++; }  // ssasr-nx (2026-12-01): surfaces.h
 
 bool MakeDepthImageLocked(const HostSurface &surface, DepthImage &image) {
   plume::RenderDevice *device = Video::Device();

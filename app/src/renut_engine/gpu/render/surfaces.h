@@ -342,6 +342,9 @@ void DepthHandOverBeforeRetireLocked(HostSurface *surface);
 // before it moves to another layout than depth writes, and forgotten when it or the scene's depth target goes.
 void UiDepthPartialBeforeTransitionLocked(HostSurface *surface, plume::RenderTextureLayout layout);
 void UiDepthPartialBeforeRetireLocked(const HostSurface *surface);
+// ssasr-nx (2026-12-01, ssasr_cascade_layers): a target going (render/draw.cpp); a new image's generation.
+void CascadeLayersForgetSurfaceLocked(const HostSurface *surface);
+uint64_t NewImageGenerationLocked();
 
 // Framebuffer over up to 4 color targets plus depth; cached per target set.
 plume::RenderFramebuffer *GetFramebufferLocked(HostSurface *const *colors, uint32_t color_count,
