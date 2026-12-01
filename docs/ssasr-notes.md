@@ -2327,3 +2327,27 @@ For a game whose ramp is the identity, the copy could go: the front buffer's res
 swapchain image (the texture taking that image, as the hand-overs take a target's), the present then only the overlays
 (deko3d's dkSwapchainSetCrop would let a 1280x736 swapchain show 720 lines). SSASR's ramp is not the identity, so it
 could only be tried here with the ramp forced off; left for a port whose ramp is the identity, or the base.
+
+## The 1.0.1 shader cache: the 25-track rebuild, the PC compile and the docked variants (2026-12-01; the user: "delete the old console shader cache and race on each track once to regenerate it", "build the prediction")
+
+- The rebuild: the old cache and the test runs' pipeline list renamed out of use (then deleted at the user's word, with
+  tools/switch_remote.py's new rm: one file of the port's folder at the size given), and one race on each of the 25
+  courses (queue_all25.sh: the player's ssasr.toml with the log on, Sonic, 360 s, handheld). The pipeline list then held
+  51,862 pipelines, 47,542 stage variants (out/console_1.0.1/pipeline_list_regen.bin, copied off before any test race).
+- But the card's cache had only 6,632 variants: the console compiles a miss in the background (about 1.9 s each) and
+  draws with the shader's generic variant meanwhile, so 4.5 hours of races compiled a seventh of what they asked for. Every
+  console check of the new items until then ran on generic variants: the check races' 3D was black (the check's own
+  variants never compiled) and their zero magenta proved nothing.
+- The PC compiles the list instead (tools/deko3d_variant_cache.py, 15 threads, from the GLSL of the card's package:
+  tools/deko3d_package_extract.py, as the key is the FNV-1a of the exact variant text): 12,373 in 5 minutes for
+  Sunshine Tour, the rest of the list with the census's and A/B 335's off halves (scratchpad cache_with_halves.py) after
+  it; the new records appended onto the card's deko3d_shaders.bin (switch_remote append).
+- Docked: the first internal height of a session takes scale code 4 (render/surfaces.cpp CodeForHeightLocked) in either
+  mode, and the texel step words are known at every guest size 1-2048 at both 612 and 837 lines: a console booted docked
+  asks for the handheld list's variants. A dock or undock mid-session gives the other height code 6: deko3d_variant_cache.py
+  --code-copy 4:6 adds each pipeline with a fetch at code 4 at code 6 too (constants 1350-1355; 20,149 pipelines, 66,552
+  variants in all). The installer's make_release.py passes it (--variant-arg). Checked on the console with the test
+  builds' ssasr_diag_mode_flip_s (the mode taken as the other one after N seconds; compiled out of the release):
+  out/console_runs/flip101_c3, 2,910 pipelines at code 6 after the switch; every one with a handheld twin (1,297) was
+  predicted (100 %). The other 1,613 had no twin in any handheld run: the race's AI opponents (other characters'
+  shaders) and their draw states, the list's coverage of racers other than Sonic, not the mode's.
