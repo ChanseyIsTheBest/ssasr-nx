@@ -301,10 +301,12 @@ def sasrt_guess(hashes, spec):
     return g
 
 
-def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS):
+def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS, primary_only=False):
     """blend_skip_on: keep the keys' blend skip (constant 900); off (Renut's renderer since package 30,
     banjo_renut_blend_skip) the pipelines are built without it, whatever the list recorded. alpha_guess: the
-    alpha functions (903 values) also made for a pipeline with a pixel shader whose record has none."""
+    alpha functions (903 values) also made for a pipeline with a pixel shader whose record has none. primary_only
+    (ssasr-nx, 2026-12-02, tools/deko3d_variant_predict.py): each record's own pipeline only (what the configuration
+    that wrote the list asked for), none of the A/B halves or guesses added after it."""
     data = open(path, 'rb').read()
     magic, version, key_size, streams = struct.unpack_from('<4sIII', data, 0)
     if magic != b'RNPL' or LIST_KEY_SIZES.get(version) != key_size:
@@ -457,6 +459,8 @@ def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS):
             if vs:
                 spec[1377] = 1
         out.append((hashes, spec))
+        if primary_only:
+            continue
         if no_clip:
             # sasrt-nx (2026-11-08): the same pipeline with sasrt_gpu_clip_spec off (its A/B's off half, the round-off
             # configs): the vertex shader keeps its clip distance
@@ -607,6 +611,13 @@ def main():
                          "configuration's A/B ones as for the pipelines)")
     ap.add_argument('--variants', action='append', default=[])
     ap.add_argument('--list', action='append', default=[], help="a Renut pipeline list (renut_pipeline_list)")
+    # ssasr-nx (2026-12-02; the user: "tools that can generate all the variants a game needs based on a small subset"):
+    # tools/deko3d_variant_predict.py's output, the pipelines it predicts from a short play's list: one a line,
+    # "vs HASH ps HASH id=value ..." with read_list's ids (the flags -1 to -3 too), taken as read_list gives them.
+    ap.add_argument('--predicted', action='append', default=[],
+                    help='predicted pipelines (tools/deko3d_variant_predict.py), compiled like the lists\' own')
+    ap.add_argument('--predicted-min-score', type=float, default=0.0,
+                    help='only the predicted pipelines scored at least this (the size against the coverage)')
     ap.add_argument('--glsl', default=os.path.join(ROOT, 'out', 'deko3d_shaders', 'glsl_opt'))
     ap.add_argument('--out', default=os.path.join(ROOT, 'out', 'deko3d_shaders', 'deko3d_shaders.bin'))
     ap.add_argument('--merge', default=None, help='an existing cache whose entries are kept')
@@ -713,6 +724,22 @@ def main():
         pipelines += added
         print(f'deko3d_variant_cache: --code-copy {src}:{dst}: {len(added)} pipelines with a fetch at scale code {src} '
               f'also at code {dst}')
+    predicted_at = set()  # the --predicted pipelines' places: the shipped configuration's variant only (no A/B ones)
+    for path in a.predicted:
+        n = 0
+        for line in open(path, encoding='utf-8'):
+            parts = line.split()
+            if len(parts) < 4 or parts[0] != 'vs' or parts[2] != 'ps':
+                continue
+            pairs = [p.partition('=') for p in parts[4:]]
+            score = next((float(v) for k, _, v in pairs if k == 'score'), 1.0)
+            if score < a.predicted_min_score:
+                continue
+            spec = {int(k): int(v) & 0xFFFFFFFF for k, _, v in pairs if k != 'score'}
+            predicted_at.add(len(pipelines))
+            pipelines.append(((parts[1], parts[3]), spec))
+            n += 1
+        print(f'deko3d_variant_cache: {n} predicted pipelines from {path}')
     for path in a.variants:
         for line in open(path, encoding='utf-8', errors='replace'):
             parts = line.split()
@@ -750,7 +777,7 @@ def main():
     seen = set()  # (shader, defines) already hashed
     missing = 0
     lines = len(pipelines)
-    for (vs_hash, ps_hash), spec in pipelines:
+    for at, ((vs_hash, ps_hash), spec) in enumerate(pipelines):
         vs_shader = glsl_of('vs', vs_hash)
         no_ps = ps_hash == '0000000000000000'
         ps_shader = None if no_ps else glsl_of('ps', ps_hash)
@@ -764,6 +791,8 @@ def main():
             sspec = stage_spec(prefix, spec, vs_shader[0] if vs_shader else None,
                                ps_shader[0] if ps_shader else None, not no_ps)
             sspecs = list(round_vs_specs(prefix, config_specs(prefix, shader[1], sspec)))
+            if at in predicted_at:
+                sspecs = sspecs[:1]  # config_specs' first: the shipped configuration's (the others are A/B halves)
             if a.generic:
                 # port 253 (rr6-nx, 2026-11-22, its synced build's console run cache1): with --generic, each pipeline's
                 # own generic variant too: its constants without the ones plume drops for it (genericDrops), what the

@@ -2378,3 +2378,73 @@ ssasr_cascade_layers is off in the code and in the built-in settings; why it bre
   over six 10 s windows, against ~36 for the A/B build without PGO/LTO in the same race.
 - The pipeline list for the installer: out/console_1.0.1/pipeline_list_release.bin (the 25 courses' rebuild races and
   the five training races): 56,911 pipelines, 50,263 variants; with --code-copy 4:6, 70,007 in variants.txt.
+
+## The variant predictor: the whole game's shader variants from a short play (2026-12-02; the user: "the ultimate goal is to have tools that can generate all the variants a game needs based on a small subset of the game i.e. running the game for 10 mins look at this project I guess https://github.com/BlueHeisenberg/SCSKiller", "I want the predictor to compile the shaders offline because the switch's cpu is doo doo", "let's see how any shaders we can predict from only racing ocean view", "try and get to 95% + let's see the size diff between 90% and 95% and 99%")
+
+SCSKiller (read, not copied: GPL-3.0) plans a PC game's pipelines from the shaders the game ships plus a short recording,
+and per-stage driver caches need each stage's unit once, not every vertex x pixel pairing. Both ideas fit here: every
+shader of the game is known (out/renut_shader_dump, the shader table, the GLSL), and the DKSH cache's unit is the stage
+variant (a shader and the defines its stage gets).
+
+What the lists show (the 1.0.1 regen races, out/console_1.0.1/pipeline_list_regen.bin, cut into its races by each
+race's "of N listed" count at the drive's start: scratchpad dev/regen_bounds.txt):
+- every record comes with a bare twin (the key before the draw's spec words: the flags, 901 and 929); all 2,937 full
+  records of the regen list have theirs;
+- about 92 % of a course's new stage variants are on pixel shaders no earlier race drew, not new constants on known
+  ones: the work is guessing an unseen shader's draws;
+- a pixel stage's constants are the shader's texture fetch mask (shader table) and the draw: 926 is the fetch mask in
+  every record (every texture plain in this game), 1401 its low 16 bits, the conversion words 0x8000 / 0x80, the scale
+  nibbles code 0 except slot 12's 3D word (code 4: a target at the internal resolution) in the races; what varies is
+  the render state (903 alpha function: 8 or 7; the depth writes, so 909), the 1x / scaled context (bit 31 of 926),
+  and the vertex shader paired (905 / 906);
+- the game's packages (Resource/packfile.xpac entries: 121 with shaders, 3,253 shaders in two or more) do not tell which
+  shaders are drawn: excluding a "loaded" package's undrawn shaders lost 292 drawn ones for 505 removed.
+
+tools/deko3d_variant_predict.py (the model in its header): each sample record split into the draw's state and its
+fetch slots' words; an unseen pixel shader gets the states of its 10 nearest drawn shaders (float constant registers
+read, fetch mask), each from the nearest that has it, moved onto its own fetch mask (slots it does not sample emptied,
+slots the template lacked filled with the slot's most common words in that context), plus the sample's 8 most common
+states at a low score; a vertex shader that writes every input the pixel shader reads and none as zero (906 is in no
+record); every vertex shader paired with the pixel input sets it can feed (905), most common first, its words its own or
+its nearest drawn vertex shader's; every record with its bare twin. Each line has a score (0-1); tools/
+deko3d_variant_cache.py --predicted FILE [--predicted-min-score S] compiles them with the lists' own on the PC (the
+console compiles none), and read_list(..., primary_only=True) reads a list without the A/B halves.
+
+Measured with menus + Whale Lagoon (the regen list's first 727 records, about 10 minutes) against everything recorded
+(out/console_1.0.1/pipeline_list_release.bin: Sonic on the 25 courses, five other racers on five, the dock switch;
+stage variants as the console compiles them, the default configuration's; 15.2 KB a variant on the card):
+
+| whole game covered | predicted stage variants | card |
+|---|---|---|
+| 12.1 % (the sample alone) | 0 | 0 |
+| 90 % | 33,489 | ~497 MB |
+| 95 % | 43,563 | ~647 MB |
+| 97 % | 46,529 | ~691 MB |
+| 98.9 % (every prediction) | 70,633 | ~1.05 GB |
+
+The user's test, one course only: Sonic on Ocean Ruin (carousel 19; "Ocean View" is not a course here), one 360 s race
+from boot with the 1.0.1 NRO and the player's ssasr.toml plus renut_pipeline_list = "pipeline_list_or.bin" (the card's
+shipped list untouched; the toml put back after, md5 checked), out/console_runs/or_only_c19g (picture whole, no crash
+report). Its list: 1,240 records (127 of the regen's 129 new course-19 records are in it: the same configuration; 6 new
+to every earlier run). Against everything recorded plus this race (5,685 stage variants):
+
+| whole game covered | predicted stage variants (shipped configuration) | everything the PC compiles (race + predicted) | card |
+|---|---|---|---|
+| 18.0 % (the race alone) | 0 | 5,973 | ~89 MB |
+| 90 % | 28,213 (score >= 0.159) | 33,904 | ~503 MB |
+| 95 % | 33,772 (score >= 0.091) | 39,744 | ~590 MB |
+| 97 % | 41,408 (score >= 0.055) | 46,913 | ~696 MB |
+| 99 % | 66,516 (score >= 0.0063) | 72,246 | ~1.07 GB |
+| 99.2 % (every prediction) | 82,989 | | |
+
+("Everything the PC compiles": deko3d_variant_cache.py --dry-run --no-census-halves, the predicted pipelines without the
+A/B halves' variants (the shipped configuration's only), the race's list with them.) 1.0.1's installer, from 30 races,
+has 70,007 variants. So one race and the predictor give 95 % of the known game in about 57 % of the recorded set's size,
+and 99 % at about its size.
+
+Caveats: "the whole game" is what has been recorded (Sonic on every course, five racers on five, the dock switch):
+other racers' all-star moves, DLC racers and modes no run played are in neither number. The model's choices (10 neighbours, the
+context rule, 8 global states, 24 pairings) were made with the menus + Whale Lagoon sample against the same recorded
+set, so the Ocean Ruin numbers are a new sample, not a new truth; the thresholds are read off Ocean Ruin's own curve. Console launches:
+another port's tile can be leftmost on HOME now (pgr3-nx, rr6-nx), so scratchpad console_tour_label.sh presses A only
+when the selected tile's label matches SSASR's (or_run/label_check.py, the label slid along the row).
