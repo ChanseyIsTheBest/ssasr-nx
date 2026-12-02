@@ -2501,3 +2501,23 @@ with --res-copies (132 without; the first form missed 23, draws with only code-0
 above asked only for variants of that set). The installer's levels with it, --code-copy 4:6, --res-copies and
 --res-odd-heights: 95 % 84,295 variants (about 176 MB compressed), 99 % 111,672 (about 233 MB); 1.0.1 had 70,007 (0.89
 GB raw).
+
+### Release 1.0.2 (2026-12-02)
+- PGO: the instrumented NRO (app/out/switch-pgo-gen with the version 2 reader) trained on five races of 180 s, five
+  racers on five courses as 1.0.1 (the player's ssasr.toml, the card's cache the version 2 one: the 1.0.1 variants
+  compressed), each closed from HOME, no crash report; five streams merged (tools/pgo_merge.py --all --gen-build) into
+  pgo-inplace/ (504 .gcda; 1.0.1's in out/pgo-inplace_101). The use folder built clean (932 compiles): no
+  coverage-mismatch or missing-profile line. NRO 55,903,813 bytes, md5 a6a01d9054c54390d9c1c72e1710da9a
+  (out/release_1.0.2).
+- Console check (out/console_runs/final102_page99c_c3): the final NRO with the installer page's own files from
+  test/full_node.mjs at 99 % (deko3d_glsl.bin and the version 2 deko3d_shaders.bin, 105,437 variants, 211 MB), the
+  player's settings with the log: Sunshine Tour 58-60 fps over the whole session (1.0.1's final: about 52), 3,075
+  records unpacked (50 MB in 247 ms), 29 compiles, no draw waited, no crash. Pitfalls: (1) the page's cache with the
+  card's native GLSL package compiled 451 variants (the keys are the FNV of the page's GLSL, whose translator differs
+  for 2,202 shaders): the cache and the package go together, as an install writes them; (2) DRIVE_TAP=B with a drive
+  longer than the race kept tapping (the game's A) after the finish, through the results into the shop's music page
+  (no purchase screen in the last shot; the game saved two seconds after the drive): keep tapped drives shorter than a
+  race (the training's 180 s).
+- The console's HOME took no sys-botbase press for an hour after the training (its "+ Options" box highlighted; no
+  button, detachController or touchCancel cleared it); the user's own press cleared the highlight and a later one the
+  input.

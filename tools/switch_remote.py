@@ -57,7 +57,11 @@ RAW_ALLOWED = ('click', 'press', 'release', 'setStick', 'pixelPeek', 'getTitleID
                # the wake); detaching makes the next press attach a new one. No memory, no files.
                'detachController',
                # ssasr-nx (2026-11-28): the four-pad build's extra virtual pads taken away after a split-screen test.
-               'detachPad')
+               'detachPad',
+               # ssasr-nx (2026-12-02): ends any touch sequence. Tried when HOME stopped taking the d-pad with its
+               # "+ Options" box highlighted (no button press, detachController or release cleared it): it did not
+               # clear that one either (a physical press is what is left).
+               'touchCancel')
 
 
 def root_of(args):
