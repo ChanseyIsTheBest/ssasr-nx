@@ -357,14 +357,31 @@ const PackageEntry *Find(InstalledPackage &p, uint64_t hash) {
 constexpr char kCacheTag[16] = "uam110-sw8-bnx4";
 
 constexpr uint32_t kDkshMagic = 0x48534B44u;  // "DKSH", the first word of every record's data
+// ssasr-nx (2026-12-02; the user: "Add dictionary-compressed shader caches"): a version 2 cache has a zstd dictionary
+// after its 24-byte head (u32 size, then the dictionary; the records follow it), and a record's data may be one zstd
+// frame made against it (the installer's page and tools/deko3d_variant_cache.py --dksh-dict compress every variant they
+// compile: about 6x smaller on the SD card). A frame is unpacked when its pipeline is built (ZSTD_decompress_usingDDict,
+// under the cache's lock). The console's own records (a run's compiles) are written raw, in either version: its CPU
+// never compresses; version 1 caches read as before.
+constexpr uint32_t kZstdMagic = 0xFD2FB528u;  // a zstd frame's first word
+constexpr uint32_t kCacheMaxDict = 4u << 20;
+
+bool RecordMagicOk(uint32_t magic, uint32_t size) {
+  return (magic == kDkshMagic && size >= 64) || (magic == kZstdMagic && size >= 16);
+}
 
 struct DkshCache {
   std::mutex mutex;
   FILE *file = nullptr;
-  std::unordered_map<uint64_t, std::pair<long, uint32_t>> index;  // key -> offset of the DKSH, size
+  std::unordered_map<uint64_t, std::pair<long, uint32_t>> index;  // key -> offset of the DKSH (or its frame), size
   long end = 0;  // the end of the last whole record: where the next one is written
+  long records_at = 24;  // where the records start: after the head, and in version 2 the dictionary
   bool read_only = false;  // a write failed: no more records
   uint64_t added = 0, hits = 0, misses = 0;
+  uint64_t unpacked = 0, unpacked_bytes = 0, unpack_ns = 0;  // version 2: frames unpacked, their DKSH bytes, the time
+  ZSTD_DDict *dict = nullptr;
+  ZSTD_DCtx *dctx = nullptr;
+  std::vector<uint8_t> frame;  // a frame read from the card (the lookup's, under the lock)
   std::string path;
 };
 DkshCache g_cache;
@@ -398,8 +415,8 @@ constexpr uint64_t kIndexAtMask = 0xFFFFFFFFFFull;
 bool ReadCacheHead(FILE *f, long at, long length, uint64_t &key, uint32_t &size) {
   uint32_t magic = 0;
   return at >= 0 && at + 16 <= length && std::fseek(f, at, SEEK_SET) == 0 && std::fread(&key, 8, 1, f) == 1 &&
-         std::fread(&size, 4, 1, f) == 1 && std::fread(&magic, 4, 1, f) == 1 && size >= 64 && size <= (16u << 20) &&
-         at + 12 + long(size) <= length && magic == kDkshMagic;
+         std::fread(&size, 4, 1, f) == 1 && std::fread(&magic, 4, 1, f) == 1 && size <= (16u << 20) &&
+         at + 12 + long(size) <= length && RecordMagicOk(magic, size);
 }
 
 // The index, when it matches the cache: c.index filled, the end of its records returned; else -1 (nothing kept).
@@ -450,7 +467,7 @@ long WalkCacheRecords(DkshCache &c, long at, long length) {
     std::memcpy(&key, p, 8);
     std::memcpy(&size, p + 8, 4);
     std::memcpy(&magic, p + 12, 4);
-    if (size < 64 || size > (16u << 20) || at + 12 + long(size) > length || magic != kDkshMagic)
+    if (size > (16u << 20) || at + 12 + long(size) > length || !RecordMagicOk(magic, size))
       break;
     c.index[key] = {at + 12, size};
     at += 12 + long(size);
@@ -505,8 +522,29 @@ void LoadCache() {
   bool fresh = c.file == nullptr;
   if (c.file) {
     char head[24] = {};
-    if (std::fread(head, 1, sizeof(head), c.file) != sizeof(head) || std::memcmp(head, "BDKC", 4) != 0 ||
-        std::memcmp(head + 8, kCacheTag, sizeof(kCacheTag)) != 0) {
+    uint32_t version = 0, dict_size = 0;
+    bool head_ok = std::fread(head, 1, sizeof(head), c.file) == sizeof(head) && std::memcmp(head, "BDKC", 4) == 0 &&
+                   std::memcmp(head + 8, kCacheTag, sizeof(kCacheTag)) == 0;
+    if (head_ok) {
+      std::memcpy(&version, head + 4, 4);
+      head_ok = version == 1 || version == 2;
+    }
+    // ssasr-nx (2026-12-02): version 2's dictionary (see kZstdMagic)
+    if (head_ok && version == 2) {
+      std::vector<uint8_t> dict;
+      head_ok = std::fread(&dict_size, 4, 1, c.file) == 1 && dict_size >= 8 && dict_size <= kCacheMaxDict;
+      if (head_ok) {
+        dict.resize(dict_size);
+        head_ok = std::fread(dict.data(), 1, dict.size(), c.file) == dict.size();
+      }
+      if (head_ok) {
+        c.dict = ZSTD_createDDict(dict.data(), dict.size());
+        c.dctx = ZSTD_createDCtx();
+        head_ok = c.dict && c.dctx;
+        c.records_at = long(sizeof(head)) + 4 + long(dict_size);
+      }
+    }
+    if (!head_ok) {
       REXLOG_INFO("[deko3d] DKSH cache {}: another compiler's or unreadable; starting it over", c.path);
       std::fclose(c.file);
       c.file = nullptr;
@@ -524,10 +562,10 @@ void LoadCache() {
       const bool use_index = REXCVAR_GET(banjo_deko3d_cache_index);
       const long indexed = use_index ? ReadCacheIndex(c, length) : -1;
       const size_t from_index = c.index.size();
-      long at = indexed > 0 ? indexed : long(sizeof(head));
+      long at = indexed > 0 ? indexed : c.records_at;
       at = WalkCacheRecords(c, at, length);
       c.end = at;
-      const bool walked = at != (indexed > 0 ? indexed : long(sizeof(head)));
+      const bool walked = at != (indexed > 0 ? indexed : c.records_at);
       if (at != length) {
         REXLOG_WARN("[deko3d] DKSH cache {}: {} bytes after the last whole record ({} of them) dropped", c.path,
                     length - at, c.index.size());
@@ -553,7 +591,10 @@ void LoadCache() {
       c.end = sizeof(head);
     }
   }
-  REXLOG_INFO("[deko3d] DKSH cache {}: {} variants{}", c.path, c.index.size(), c.file ? "" : " (cannot write it)");
+  REXLOG_INFO("[deko3d] DKSH cache {}: {} variants{}{}", c.path, c.index.size(), c.file ? "" : " (cannot write it)",
+              c.dict ? fmt::format(" (version 2: a {}-byte dictionary; its frames are unpacked as they are read)",
+                                   c.records_at - 28)
+                     : std::string());
 }
 
 }  // namespace
@@ -834,10 +875,33 @@ void InstallShaderCache() {
         uint32_t magic = 0;
         if (std::fseek(c.file, it->second.first, SEEK_SET) != 0 ||
             std::fread(dksh.data(), 1, dksh.size(), c.file) != dksh.size() ||
-            (std::memcpy(&magic, dksh.data(), sizeof(magic)), magic != kDkshMagic)) {
+            (std::memcpy(&magic, dksh.data(), sizeof(magic)), magic != kDkshMagic && magic != kZstdMagic)) {
           c.misses++;
           c.index.erase(it);
           return false;
+        }
+        if (magic == kZstdMagic) {  // ssasr-nx (2026-12-02): a version 2 record's frame, unpacked with the dictionary
+          const auto t0 = std::chrono::steady_clock::now();
+          c.frame.swap(dksh);
+          const unsigned long long n = ZSTD_getFrameContentSize(c.frame.data(), c.frame.size());
+          bool ok = c.dict && c.dctx && n != ZSTD_CONTENTSIZE_UNKNOWN && n != ZSTD_CONTENTSIZE_ERROR && n >= 64 &&
+                    n <= (16u << 20);
+          if (ok) {
+            dksh.resize(size_t(n));
+            const size_t got = ZSTD_decompress_usingDDict(c.dctx, dksh.data(), dksh.size(), c.frame.data(),
+                                                          c.frame.size(), c.dict);
+            ok = !ZSTD_isError(got) && got == n && (std::memcpy(&magic, dksh.data(), sizeof(magic)), magic == kDkshMagic);
+          }
+          if (!ok) {
+            REXLOG_WARN("[deko3d] DKSH cache {}: record {:016X} did not unpack; compiled again", c.path, key);
+            c.misses++;
+            c.index.erase(it);
+            return false;
+          }
+          c.unpacked++;
+          c.unpacked_bytes += n;
+          c.unpack_ns += uint64_t(
+              std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         }
         c.hits++;
         return true;
@@ -952,7 +1016,7 @@ std::string ReportBody(const plume::Deko3DStats &st, uint64_t compiles) {
                      "swapped in; blocking: {} a draw "
                      "waited for ({:.0f} ms in all, boost mode {} times for {:.0f} ms), {} the prebuild waited for; "
                      "background rests {:.1f} s), "
-                     "DKSH cache {} hits, {} added; memory: images {} MB, buffers {} MB, code {} KB, commands {} KB; "
+                     "DKSH cache {} hits, {} added, {} unpacked ({} MB in {:.0f} ms); memory: images {} MB, buffers {} MB, code {} KB, commands {} KB; "
                      "barriers: {} primitives, {} fragments, {} full ({} invalidating textures); copy and 2D engines: {} "
                      "buffer copies, {} texture uploads, {} readbacks, {} image copies, {} resolves, {} blits; multisampled pipelines {} ({} with alpha to coverage, {} given the standard sample positions: banjo_deko3d_msaa_positions); indexed strips drawn with primitive restart {} (banjo_deko3d_strip_restart); compiles a draw waited for made in one pass {} (banjo_deko3d_fast_first_compile)",
                      st.draws.load(), st.windowDraws.load(), st.pipelineBinds.load(), st.stateBinds.load(),
@@ -962,7 +1026,8 @@ std::string ReportBody(const plume::Deko3DStats &st, uint64_t compiles) {
                      st.variantCacheReadsBackground.load(),
                      st.variantUpgrades.load(), st.compileWaits.load(), double(st.compileWaitNs.load()) / 1e6,
                      st.compileBoosts.load(), double(st.compileBoostNs.load()) / 1e6, st.compileBackgroundWaits.load(),
-                     double(st.backgroundRestNs.load()) / 1e9, g_cache.hits, g_cache.added, st.imageBytes.load() >> 20,
+                     double(st.backgroundRestNs.load()) / 1e9, g_cache.hits, g_cache.added, g_cache.unpacked, g_cache.unpacked_bytes >> 20,
+                     double(g_cache.unpack_ns) / 1e6, st.imageBytes.load() >> 20,
                      st.bufferBytes.load() >> 20, st.codeBytes.load() >> 10, st.commandBytes.load() >> 10,
                      st.barriersPrimitives.load(), st.barriersFragments.load(), st.barriersFull.load(),
                      st.barriersImageInvalidate.load(), st.copyBuffer.load(), st.copyUpload.load(), st.copyReadback.load(),

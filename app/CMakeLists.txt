@@ -1153,11 +1153,12 @@ if(REXGLUE_PLATFORM_SWITCH)
         set(RENUT_ICON_ARG ICON "${RENUT_ICON}")
     endif()
     # ssasr-nx: author ChanseyIsTheBest; version 0.1.0 for the test packages (2026-11-25), 1.0.0 for the release (the
-    # user, 2026-11-28: "version 1.0.0 author ChanseyIsTheBest"); 1.0.1 (the user, 2026-12-01: "bump up version by 0.0.1").
+    # user, 2026-11-28: "version 1.0.0 author ChanseyIsTheBest"); 1.0.1 (the user, 2026-12-01: "bump up version by 0.0.1");
+    # 1.0.2 (2026-12-02: the compressed shader cache, "needs a new NRO, 1.0.2" "Yes, do it").
     rexglue_switch_add_nro(renut
         NAME "${RENUT_GAME_NAME}"  # port 193: set once, above
         AUTHOR "ChanseyIsTheBest"
-        VERSION "1.0.1"
+        VERSION "1.0.2"
         ${RENUT_ICON_ARG})
 endif()
 

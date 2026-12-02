@@ -121,20 +121,70 @@ def read_cache(path):
     if not path or not os.path.isfile(path):
         return entries
     data = open(path, 'rb').read()
-    if data[:4] != b'BDKC' or data[8:24] != TAG:
+    version = struct.unpack_from('<I', data, 4)[0] if len(data) >= 24 else 0
+    if data[:4] != b'BDKC' or data[8:24] != TAG or version not in (1, 2):
         print(f'deko3d_variant_cache: {path} is another compiler\'s cache: not merged')
         return entries
     # As LoadCache (banjo_renut_deko3d.cpp): records up to the first that is not whole (its size past the end, or its
     # data not a DKSH: an append the console did not finish).
-    at = 24
+    # ssasr-nx (2026-12-02): version 2 (a zstd dictionary after the head; a record's data a DKSH or a zstd frame made
+    # against it): the frames unpacked here, so the entries are DKSH either way.
+    at, zdict = 24, None
+    if version == 2:
+        dsz = struct.unpack_from('<I', data, 24)[0]
+        zdict = zstd_dict(data[28:28 + dsz])
+        at = 28 + dsz
     while at + 16 <= len(data):
         key, size = struct.unpack_from('<QI', data, at)
-        if size < 64 or at + 12 + size > len(data) or data[at + 12:at + 16] != b'DKSH':
+        body = data[at + 12:at + 12 + size]
+        if at + 12 + size > len(data) or not ((body[:4] == b'DKSH' and size >= 64) or
+                                               (body[:4] == ZSTD_MAGIC and size >= 16 and zdict is not None)):
             print(f'deko3d_variant_cache: {path}: {len(data) - at} bytes after the last whole record left out')
             break
-        entries[key] = data[at + 12:at + 12 + size]
+        entries[key] = body if body[:4] == b'DKSH' else zstd_unpack(body, zdict)
         at += 12 + size
     return entries
+
+
+# ssasr-nx (2026-12-02; the user: "Add dictionary-compressed shader caches"): the version 2 cache's frames (Python 3.14's
+# compression.zstd; banjo_renut_deko3d.cpp kZstdMagic).
+ZSTD_MAGIC = bytes.fromhex('28b52ffd')
+
+
+def zstd_dict(content):
+    from compression import zstd
+    return zstd.ZstdDict(bytes(content))
+
+
+def zstd_unpack(frame, zdict):
+    from compression import zstd
+    return zstd.decompress(frame, zstd_dict=zdict)
+
+
+def write_cache(path, entries, dict_bytes=None, level=19, jobs=8):
+    """The cache file (LoadCache's form): version 1 (raw records), or with dict_bytes version 2: the dictionary after
+    the head, each record one zstd frame made against it at `level` (raw where the frame would not be smaller)."""
+    keys = sorted(entries)
+    if dict_bytes is None:
+        out = bytearray(b'BDKC' + struct.pack('<I', 1) + TAG)
+        for key in keys:
+            out += struct.pack('<QI', key, len(entries[key])) + entries[key]
+    else:
+        from compression import zstd
+        zdict = zstd.ZstdDict(bytes(dict_bytes))
+
+        def pack(key):
+            frame = zstd.compress(entries[key], level=level, zstd_dict=zdict)
+            return frame if len(frame) < len(entries[key]) else entries[key]
+        with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+            bodies = list(ex.map(pack, keys))
+        out = bytearray(b'BDKC' + struct.pack('<I', 2) + TAG + struct.pack('<I', len(dict_bytes)) + bytes(dict_bytes))
+        for key, body in zip(keys, bodies):
+            out += struct.pack('<QI', key, len(body)) + body
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    open(path + '.tmp', 'wb').write(out)
+    os.replace(path + '.tmp', path)
+    return len(out)
 
 
 # render/pipeline.cpp: ListHeader (magic "RNPL", version 3 or 4, key size, streams), then records (u32 size, the key
@@ -594,6 +644,59 @@ def config_specs(prefix, defaults, sspec):
     return sspecs
 
 
+def res_copies(pipelines, odd_heights=False):
+    """ssasr-nx (2026-12-02, --res-copies): each pipeline with a fetch at scale code 4 or 6 (constants 1350-1355: four bits
+    a fetch, 8 | code; constant 1350 + 2d + r // 8, nibble r % 8, for fetch r's word of dimension d) as other internal
+    heights draw it: 720 lines (code 0: those nibbles 8, and the draw 1x, so bit 31 of 926 when every fetch's code is then
+    0: render/draw.cpp SasrtPlainFetchMask) and 1080 lines (code 2, not an exact code: those nibbles left out); with
+    odd_heights also with each set of the scaled fetches' texel step bits cleared (1401 bit r for the 2D word, 1402 for
+    the 3D one: the 480 / 640 / 641-line heights and the odd sizes of 38 others). [(source index, (hashes, spec))]."""
+    out = []
+    for i, (h, sp) in enumerate(pipelines):
+        if h[1] == '0' * 16:
+            continue  # no pixel shader: no 926 and no scale nibbles (render/draw.cpp, both pixel-shader words)
+        nibbles = [(k, n, (sp.get(k, 0) >> (4 * n)) & 15) for k in range(1350, 1356) for n in range(8)]
+        scaled = [(k, n) for k, n, nib in nibbles if nib in (0xC, 0xE)]
+        # the console's 720-line race (out/console_runs/t102_h720): every target is 1x there, so a draw that samples
+        # only code-0 textures (at 612 lines drawn into a scaled target: bit 31 clear) gets bit 31 too
+        one_x = all(nib in (0, 8, 0xC, 0xE) for _, _, nib in nibbles) and not sp.get(926, 0) >> 31
+        if not scaled and not one_x:
+            continue
+        made = []
+        for to in (0x8, 0x0) if scaled else (0x8,):  # 720 lines, 1080 lines (only a scaled fetch changes there)
+            s = dict(sp)
+            for k, n in scaled:
+                s[k] = (s[k] & ~(15 << (4 * n))) | (to << (4 * n))
+            for k in range(1350, 1356):
+                if k in s and not s[k]:
+                    del s[k]
+            if to == 0x8 and all(((s.get(k, 0) >> (4 * n)) & 15) in (0, 8) for k in range(1350, 1356) for n in range(8)):
+                s[926] = s.get(926, 0) | 0x80000000
+            made.append(s)
+        if odd_heights:
+            bits = []
+            for k, n in scaled:
+                d, r = (k - 1350) // 2, (k - 1350) % 2 * 8 + n
+                if d < 2 and (sp.get(1401 + d, 0) >> r) & 1:
+                    bits.append((1401 + d, r))
+            subsets = [[b] for b in bits] + ([bits] if len(bits) > 1 else [])
+            if len(bits) == 3:
+                subsets += [[bits[0], bits[1]], [bits[0], bits[2]], [bits[1], bits[2]]]
+            for sub in subsets:
+                s = dict(sp)
+                for c, r in sub:
+                    s[c] &= ~(1 << r)
+                    if not s[c]:
+                        del s[c]
+                made.append(s)
+        unique = []
+        for s in made:
+            if s != sp and s not in unique:
+                unique.append(s)
+        out += [(i, (h, s)) for s in unique]
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     # ssasr-nx (2026-12-01; the user: "build the prediction"): the variants a mode switch makes. The first internal
@@ -605,6 +708,25 @@ def main():
     # after docking or undocking mid-session. Repeatable (6:4 for a list recorded after a switch).
     ap.add_argument('--code-copy', action='append', default=[], metavar='A:B',
                     help='each pipeline with a fetch at scale code A also at code B (constants 1350-1355)')
+    # ssasr-nx (2026-12-02; the user: "can you make the shaders predict support resolutions 360p to 1080p?"): the
+    # variants another internal height asks for. render/surfaces.cpp CodeForHeightLocked gives 720 lines code 0 (1x)
+    # and 1080 lines code 2 (3/2, not an exact code: no scale nibble), every other height code 4 or 6 (the lists'
+    # own); the texel step words (1401 / 1402) are known at every height for the targets' sizes (RenderScale::Size of
+    # 1280x720 and its halvings; scratchpad texel_targets.py) but at 480, 640 and 641 lines, and for some odd sizes at
+    # 38 heights (--res-odd-heights: each scaled fetch's bits also cleared).
+    ap.add_argument('--dksh-dict', default=None,
+                    help='write a version 2 cache: every variant a zstd frame against this dictionary '
+                         '(tools/deko3d_dksh_dict.py; banjo_renut_deko3d.cpp reads it from 1.0.2 on)')
+    ap.add_argument('--dksh-level', type=int, default=19, help="with --dksh-dict: zstd's level")
+    # ssasr-nx (2026-12-02): the release NRO (SSASR_NO_AB) never asks for an A/B half's variant: the installer's lists
+    # without them (each record's own pipeline, config_specs' first variant). The 1.0.2 console races at 612, 720 and
+    # 1080 lines asked only for variants in that set (with --res-copies): 99.9 %, 100 %, 100 %.
+    ap.add_argument('--shipped-only', action='store_true',
+                    help="only the shipped configuration's variants (no A/B halves, no configuration alternates)")
+    ap.add_argument('--res-copies', action='store_true',
+                    help='each pipeline with a fetch at scale code 4 or 6 also as 720 and 1080 lines draw it')
+    ap.add_argument('--res-odd-heights', action='store_true',
+                    help="with --res-copies: also with the scaled fetches' texel step bits (1401 / 1402) cleared")
     ap.add_argument('--generic', action='store_true',
                     help="also every GLSL file's generic variant (2026-10-21, banjo_deko3d_async_variants: what a draw "
                          "uses while its own variant compiles in the background; no constant of the key's state, the "
@@ -695,7 +817,8 @@ def main():
     if a.plain_guess:  # port 44
         print(f'deko3d_variant_cache: plain-fetch guesses for {load_plain_guess(a.plain_guess)} pixel shaders')
     for path in a.list:
-        pipelines += read_list(path, a.blend_skip, tuple(int(x) for x in a.alpha_guess.split(',') if x))
+        pipelines += read_list(path, a.blend_skip, tuple(int(x) for x in a.alpha_guess.split(',') if x),
+                               primary_only=a.shipped_only)
     if a.sasrt_guess:  # sasrt-nx (2026-11-08): the third round's key words as race draws have them (sasrt_guess)
         pipelines += [(h, sasrt_guess(h, sp)) for h, sp in list(pipelines)]
     if a.noearly_ab:  # vivapinata-nx (2026-11-12): each pixel shader's variant also with 976 = 0 (A/B 151's on half)
@@ -740,6 +863,12 @@ def main():
             pipelines.append(((parts[1], parts[3]), spec))
             n += 1
         print(f'deko3d_variant_cache: {n} predicted pipelines from {path}')
+    if a.res_copies:  # ssasr-nx (2026-12-02): see --res-copies; the copies are the shipped configuration's only
+        added = res_copies(pipelines, a.res_odd_heights)
+        for src, item in added:
+            predicted_at.add(len(pipelines))
+            pipelines.append(item)
+        print(f'deko3d_variant_cache: --res-copies: {len(added)} pipelines as other internal heights draw them')
     for path in a.variants:
         for line in open(path, encoding='utf-8', errors='replace'):
             parts = line.split()
@@ -791,7 +920,7 @@ def main():
             sspec = stage_spec(prefix, spec, vs_shader[0] if vs_shader else None,
                                ps_shader[0] if ps_shader else None, not no_ps)
             sspecs = list(round_vs_specs(prefix, config_specs(prefix, shader[1], sspec)))
-            if at in predicted_at:
+            if at in predicted_at or a.shipped_only:
                 sspecs = sspecs[:1]  # config_specs' first: the shipped configuration's (the others are A/B halves)
             if a.generic:
                 # port 253 (rr6-nx, 2026-11-22, its synced build's console run cache1): with --generic, each pipeline's
@@ -942,13 +1071,10 @@ def main():
                 print(f'  {i + 1}/{len(work)}', flush=True)
     if a.prune:
         entries = {k: v for k, v in entries.items() if k in todo}
-    out = bytearray(b'BDKC' + struct.pack('<I', 1) + TAG)
-    for key in sorted(entries):
-        out += struct.pack('<QI', key, len(entries[key])) + entries[key]
-    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    open(a.out + '.tmp', 'wb').write(out)
-    os.replace(a.out + '.tmp', a.out)
-    print(f'deko3d_variant_cache: {len(entries)} variants, {len(out) >> 10} KB -> {a.out} ({failed} failed)')
+    dict_bytes = open(a.dksh_dict, 'rb').read() if a.dksh_dict else None
+    size = write_cache(a.out, entries, dict_bytes, a.dksh_level, a.jobs)
+    print(f'deko3d_variant_cache: {len(entries)} variants, {size >> 10} KB -> {a.out} ({failed} failed'
+          + (f'; version 2, compressed at zstd {a.dksh_level} against {a.dksh_dict})' if dict_bytes else ')'))
 
 
 if __name__ == '__main__':

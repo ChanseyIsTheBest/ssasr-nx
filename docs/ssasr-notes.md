@@ -2469,3 +2469,35 @@ cache's 78,015 DKSH entries, a 128 KB dictionary trained on 4,000, 6,000 others 
 (3.1x without the dictionary), zstd 9 5.5x, zstd 19 6.3x (3.6x without); decompression 460 MB/s on the PC. So 95 %
 would be about 205 MB at zstd 19 (280 MB at zstd 3), 99 % about 245 MB (335 MB). It needs the NRO's cache reader to
 decompress an entry when a pipeline is built, the page's compile to compress each entry, and a new NRO release.
+
+## 1.0.2: the compressed shader cache and every internal height 360-1080 (2026-12-02; the user: "Add dictionary-compressed shader caches" "Yes, do it", "can you make the shaders predict support resolutions 360p to 1080p?", "so how many resolutions can we predict?")
+
+The cache, version 2 (banjo_renut_deko3d.cpp LoadCache): "BDKC", version 2, the tag, then u32 size and a zstd
+dictionary (tools/deko3d_dksh_dict.py: 128 KB trained on 4,000 of the 1.0.1 cache's variants, out/deko3d_shaders_102.dict),
+then the records; a record's data a DKSH or one zstd frame against the dictionary (told by its first word), unpacked
+when its pipeline is built (ZSTD_decompress_usingDDict under the cache's lock; the stats line counts them). The
+console's own records (a run's compiles) stay raw; version 1 caches read as before. tools/deko3d_variant_cache.py
+reads both and writes version 2 with --dksh-dict (--dksh-level, 19). The installer's page compresses each variant in
+its uam workers (lib/pool.js setPack, uam_worker.js) and writes version 2 (lib/variants.js writeCache): a page-made
+cache of 300 variants read back by the PC tool byte for byte, 6.46x, 9.5 ms a variant in wasm at zstd 19.
+
+Console (out/console_runs/t102_h612, the test NRO app/out/switch-ab with the 1.0.1 cache's 78,015 variants converted:
+1,015 MB -> 162 MB): loaded as version 2, 1,417 records unpacked in the race, 18 MB in 197 ms in all, none failed; the
+picture whole. Its frame rate (about 28-38 in the race) is the test build's (the regen races' non-PGO build ran the same
+course at about 25-40).
+
+The heights (render/surfaces.cpp CodeForHeightLocked): 720 lines take code 0 (1x), 1080 lines code 2 (3/2, not an exact
+code: no scale nibble), every other height code 4 or 6, whose variants do not depend on the height but for the texel
+step words (1401 / 1402): known at every height for the targets' sizes (RenderScale::Size of 1280x720 and its halvings)
+but at 480, 640 and 641 lines, and for some odd guest sizes at 38 heights (576 the only multiple of 9). So
+tools/deko3d_variant_cache.py --res-copies adds each pipeline as 720 lines draw it (scaled nibbles code 0, and bit 31 of
+926 for every draw whose fetches are then all code 0: at 720 lines every target is 1x) and as 1080 lines draw it
+(scaled nibbles left out); --res-odd-heights also the scaled fetches' texel step bits cleared. Console, Ocean Ruin with
+the predicted installer set (99 %): 612 lines 1,056 of 1,057 stage variants in the set; 720 lines (1280x720) 929 of 929
+with --res-copies (132 without; the first form missed 23, draws with only code-0 fetches, fixed); 1080 lines
+(1920x1080 in handheld) 975 of 975 (190 without).
+
+--shipped-only: the lists without the A/B halves and configuration alternates the release NRO never asks for (the races
+above asked only for variants of that set). The installer's levels with it, --code-copy 4:6, --res-copies and
+--res-odd-heights: 95 % 84,295 variants (about 176 MB compressed), 99 % 111,672 (about 233 MB); 1.0.1 had 70,007 (0.89
+GB raw).
