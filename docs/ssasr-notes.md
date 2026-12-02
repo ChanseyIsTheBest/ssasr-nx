@@ -2448,3 +2448,24 @@ context rule, 8 global states, 24 pairings) were made with the menus + Whale Lag
 set, so the Ocean Ruin numbers are a new sample, not a new truth; the thresholds are read off Ocean Ruin's own curve. Console launches:
 another port's tile can be leftmost on HOME now (pgr3-nx, rr6-nx), so scratchpad console_tour_label.sh presses A only
 when the selected tile's label matches SSASR's (or_run/label_check.py, the label slid along the row).
+
+### The installer's coverage levels (2026-12-02; the user: "can we put the 95% batch on the installer", "I guess installer we will give option for 95% coverage or 99% coverage", "how big with compression is the 99% one")
+
+The predictions for the installer come from all the recorded races (out/console_1.0.1/pipeline_list_release.bin as the
+sample: out/console_1.0.1/predicted_release.txt), cut at the Ocean Ruin curve's 95 % and 99 % scores (0.0908 and
+0.0063), on top of the recorded list with its docked copies (--code-copy 4:6). ssasr-nx-installer's make_release.py
+--predicted FILE --coverage 95:0.0908 --coverage 99:0.0063 writes variants.txt (the first level) and variants_99.txt
+(only what 99 % adds); the page offers the levels under its compile tick (manifest build.coverage, 95 % chosen), and
+test/full_node.mjs --coverage=NAME --reference writes each level's reference cache.
+
+| level | variants | SD card (13,645 bytes a variant, the 1.0.1 cache's mean) | download (gzip) |
+|---|---|---|---|
+| 1.0.1 (recorded only) | 70,007 | ~0.89 GB | 1.07 MB |
+| 95 % | 94,170 | ~1.20 GB | 1.47 MB |
+| 99 % | 112,552 | ~1.43 GB | +0.27 MB |
+
+Compressed (not done: the NRO's DKSH cache has no compression; zstd is used only for the GLSL package): the 1.0.1
+cache's 78,015 DKSH entries, a 128 KB dictionary trained on 4,000, 6,000 others compressed one by one: zstd 3 4.6x
+(3.1x without the dictionary), zstd 9 5.5x, zstd 19 6.3x (3.6x without); decompression 460 MB/s on the PC. So 95 %
+would be about 205 MB at zstd 19 (280 MB at zstd 3), 99 % about 245 MB (335 MB). It needs the NRO's cache reader to
+decompress an entry when a pipeline is built, the page's compile to compress each entry, and a new NRO release.
